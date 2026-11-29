@@ -3,11 +3,11 @@
 //! the window's edges, all on one material with no hairlines between them.
 
 mod address_field;
+mod focus_target;
 mod page_view;
 mod shortcuts;
 mod sidebar;
 mod toolbar;
-mod wrappers;
 
 use fernui::prelude::*;
 use fernui::{FocusHandle, Insets};
@@ -31,20 +31,17 @@ pub fn shell(navigator: Navigator, lights: Lights) -> impl View {
     let content = hstack((
         show(
             move || sidebar_visible.get(),
-            move || wrappers::own_scroll_requests(sidebar::sidebar(navigator)),
+            move || sidebar::sidebar(navigator),
         ),
-        wrappers::focus_target(
-            page_focus,
-            wrappers::own_scroll_requests(page_view::page_view(navigator.browser)),
-        )
-        .padding_with(move || {
-            let leading = if sidebar_visible.get() {
-                0.0
-            } else {
-                CARD_INSET
-            };
-            Insets::new(leading, 0.0, CARD_INSET, CARD_INSET)
-        }),
+        focus_target::focus_target(page_focus, page_view::page_view(navigator.browser))
+            .padding_with(move || {
+                let leading = if sidebar_visible.get() {
+                    0.0
+                } else {
+                    CARD_INSET
+                };
+                Insets::new(leading, 0.0, CARD_INSET, CARD_INSET)
+            }),
     ))
     .spacing(0.0)
     .fill();

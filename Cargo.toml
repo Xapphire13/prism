@@ -15,6 +15,6 @@ prism-layout = { path = "crates/prism-layout" }
 prism-paint = { path = "crates/prism-paint" }
 prism-net = { path = "crates/prism-net" }
 # FernUI is pinned to a commit; bump `rev` to pick up new FernUI work.
-fernui = { git = "https://gitlab.com/Xapphire13/fernui.git", rev = "91a96488440dc89da777cfe228ec0bb75f09ffeb" }
-fernui-core = { git = "https://gitlab.com/Xapphire13/fernui.git", rev = "91a96488440dc89da777cfe228ec0bb75f09ffeb" }
-lucide = { package = "fernui-lucide", git = "https://gitlab.com/Xapphire13/fernui.git", rev = "91a96488440dc89da777cfe228ec0bb75f09ffeb" }
+fernui = { git = "https://gitlab.com/Xapphire13/fernui.git", rev = "3fe9c4dd17c037aad71c3115a1257de17ed5ea64" }
+fernui-core = { git = "https://gitlab.com/Xapphire13/fernui.git", rev = "3fe9c4dd17c037aad71c3115a1257de17ed5ea64" }
+lucide = { package = "fernui-lucide", git = "https://gitlab.com/Xapphire13/fernui.git", rev = "3fe9c4dd17c037aad71c3115a1257de17ed5ea64" }
