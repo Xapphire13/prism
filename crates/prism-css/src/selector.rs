@@ -2,6 +2,7 @@
 //! [`Document`].
 
 use std::borrow::Borrow;
+use std::cell::Cell;
 use std::fmt;
 
 use cssparser::{ToCss, serialize_identifier};
@@ -59,24 +60,45 @@ impl PrecomputedHash for CssString {
 }
 
 /// Pseudo-classes other than the tree-structural ones `selectors` handles
-/// itself. None are supported yet, so a selector using one fails to parse
-/// and its rule is dropped.
+/// itself. A selector using any other fails to parse and its rule is
+/// dropped.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PseudoClass {}
+pub(crate) enum PseudoClass {
+    /// `:hover`: the element under the pointer, and its ancestors.
+    Hover,
+    /// `:active`: the element being pressed, and its ancestors.
+    Active,
+    /// `:focus`, which never matches until there's focus in pages.
+    Focus,
+    /// `:link`: every link, since none counts as visited.
+    Link,
+    /// `:any-link`.
+    AnyLink,
+    /// `:visited`, which never matches: history isn't kept, and not
+    /// telling pages which links were visited keeps it private.
+    Visited,
+}
 
 impl ToCss for PseudoClass {
-    fn to_css<W: fmt::Write>(&self, _dest: &mut W) -> fmt::Result {
-        match *self {}
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        dest.write_str(match self {
+            Self::Hover => ":hover",
+            Self::Active => ":active",
+            Self::Focus => ":focus",
+            Self::Link => ":link",
+            Self::AnyLink => ":any-link",
+            Self::Visited => ":visited",
+        })
     }
 }
 
 impl selectors::parser::NonTSPseudoClass for PseudoClass {
     fn is_active_or_hover(&self) -> bool {
-        match *self {}
+        matches!(self, Self::Hover | Self::Active)
     }
 
     fn is_user_action_state(&self) -> bool {
-        match *self {}
+        matches!(self, Self::Hover | Self::Active | Self::Focus)
     }
 }
 
@@ -115,6 +137,47 @@ impl<'i> selectors::Parser<'i> for SelectorParser {
     fn parse_is_and_where(&self) -> bool {
         true
     }
+
+    fn parse_non_ts_pseudo_class(
+        &self,
+        name: &str,
+    ) -> Result<PseudoClass, cssparser::ParseError<SelectorParseErrorKind>> {
+        Ok(match name.to_ascii_lowercase().as_str() {
+            "hover" => PseudoClass::Hover,
+            "active" => PseudoClass::Active,
+            "focus" => PseudoClass::Focus,
+            "link" => PseudoClass::Link,
+            "any-link" => PseudoClass::AnyLink,
+            "visited" => PseudoClass::Visited,
+            _ => {
+                return Err(cssparser::ParseError::custom(
+                    SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
+                ));
+            }
+        })
+    }
+}
+
+/// What the user is doing to a document's elements, which the
+/// user-action pseudo-classes match.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ElementState {
+    /// The element under the pointer. It and its ancestors match `:hover`.
+    pub hovered: Option<NodeId>,
+    /// The element being pressed. It and its ancestors match `:active`.
+    pub active: Option<NodeId>,
+}
+
+/// Whether `id` is `target` or one of its ancestors.
+fn is_inclusive_ancestor(document: &Document, id: NodeId, target: Option<NodeId>) -> bool {
+    let mut current = target;
+    while let Some(node) = current {
+        if node == id {
+            return true;
+        }
+        current = document.node(node).parent();
+    }
+    false
 }
 
 pub(crate) type Selectors = SelectorList<Impl>;
@@ -124,6 +187,18 @@ pub(crate) type Selectors = SelectorList<Impl>;
 pub(crate) struct ElementRef<'a> {
     pub document: &'a Document,
     pub id: NodeId,
+    state: &'a StateMatching,
+}
+
+/// The element state selectors match against, and whether matching has
+/// looked at it.
+#[derive(Default)]
+pub(crate) struct StateMatching {
+    state: ElementState,
+    /// Set once `:hover` or `:active` has been checked. If it never is,
+    /// the matching results don't depend on the state, since no selector
+    /// got as far as asking.
+    consulted: Cell<bool>,
 }
 
 impl fmt::Debug for ElementRef<'_> {
@@ -133,9 +208,13 @@ impl fmt::Debug for ElementRef<'_> {
 }
 
 impl<'a> ElementRef<'a> {
-    fn new(document: &'a Document, id: NodeId) -> Option<Self> {
+    fn new(document: &'a Document, id: NodeId, state: &'a StateMatching) -> Option<Self> {
         document.node(id).as_element()?;
-        Some(Self { document, id })
+        Some(Self {
+            document,
+            id,
+            state,
+        })
     }
 
     fn element(&self) -> &'a prism_dom::Element {
@@ -153,7 +232,7 @@ impl<'a> ElementRef<'a> {
     ) -> Option<Self> {
         let mut current = start;
         while let Some(id) = current {
-            if let Some(element) = Self::new(self.document, id) {
+            if let Some(element) = Self::new(self.document, id, self.state) {
                 return Some(element);
             }
             current = next(self.document.node(id));
@@ -170,7 +249,11 @@ impl selectors::Element for ElementRef<'_> {
     }
 
     fn parent_element(&self) -> Option<Self> {
-        Self::new(self.document, self.document.node(self.id).parent()?)
+        Self::new(
+            self.document,
+            self.document.node(self.id).parent()?,
+            self.state,
+        )
     }
 
     fn parent_node_is_shadow_root(&self) -> bool {
@@ -241,7 +324,20 @@ impl selectors::Element for ElementRef<'_> {
         pseudo_class: &PseudoClass,
         _context: &mut MatchingContext<Impl>,
     ) -> bool {
-        match *pseudo_class {}
+        let state = &self.state.state;
+        match pseudo_class {
+            PseudoClass::Hover | PseudoClass::Active => {
+                self.state.consulted.set(true);
+                let target = if *pseudo_class == PseudoClass::Hover {
+                    state.hovered
+                } else {
+                    state.active
+                };
+                is_inclusive_ancestor(self.document, self.id, target)
+            }
+            PseudoClass::Link | PseudoClass::AnyLink => self.is_link(),
+            PseudoClass::Visited | PseudoClass::Focus => false,
+        }
     }
 
     fn match_pseudo_element(
@@ -311,20 +407,30 @@ impl selectors::Element for ElementRef<'_> {
 pub(crate) struct Matcher<'a> {
     document: &'a Document,
     caches: SelectorCaches,
+    state: StateMatching,
 }
 
 impl<'a> Matcher<'a> {
-    pub(crate) fn new(document: &'a Document) -> Self {
+    pub(crate) fn new(document: &'a Document, state: ElementState) -> Self {
         Self {
             document,
             caches: SelectorCaches::default(),
+            state: StateMatching {
+                state,
+                consulted: Cell::new(false),
+            },
         }
+    }
+
+    /// Whether any selector so far has checked `:hover` or `:active`.
+    pub(crate) fn consulted_state(&self) -> bool {
+        self.state.consulted.get()
     }
 
     /// The highest specificity among the selectors in `list` that match the
     /// element `id`, or `None` if none do.
     pub(crate) fn matches(&mut self, list: &Selectors, id: NodeId) -> Option<u32> {
-        let element = ElementRef::new(self.document, id)?;
+        let element = ElementRef::new(self.document, id, &self.state)?;
         let quirks = match self.document.quirks_mode {
             prism_dom::QuirksMode::NoQuirks => QuirksMode::NoQuirks,
             prism_dom::QuirksMode::LimitedQuirks => QuirksMode::LimitedQuirks,

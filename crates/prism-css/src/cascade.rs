@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use prism_dom::{Document, NodeData, NodeId};
 
 use crate::properties::{CssWideKeyword, Declaration, LonghandId, SpecifiedValue};
-use crate::selector::Matcher;
+use crate::selector::{ElementState, Matcher};
 use crate::style::ComputedStyle;
 use crate::stylesheet::{Stylesheet, parse_declarations};
 use crate::values::{
@@ -31,6 +31,7 @@ pub struct Styles {
     /// Elements and text nodes to indexes in `styles`; a text node shares its
     /// parent element's entry.
     nodes: HashMap<NodeId, usize>,
+    depends_on_state: bool,
 }
 
 impl Styles {
@@ -38,6 +39,14 @@ impl Styles {
     /// for other nodes, and for text directly under the document.
     pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.nodes.get(&id).map(|&index| &self.styles[index])
+    }
+
+    /// Whether any selector got as far as checking `:hover` or `:active`
+    /// while these styles were computed. If none did, a different
+    /// [`ElementState`] gives the same styles, so there's no need to
+    /// restyle when it changes.
+    pub fn depends_on_element_state(&self) -> bool {
+        self.depends_on_state
     }
 }
 
@@ -85,9 +94,19 @@ impl Precedence {
 const INLINE_SPECIFICITY: u32 = u32::MAX;
 
 /// Computes the style of every element in `document`, from the user-agent
-/// style sheet, its `<style>` elements and its `style` attributes.
-/// `<link>`ed style sheets aren't loaded.
+/// style sheet, its `<style>` elements and its `style` attributes, with
+/// nothing hovered or pressed. `<link>`ed style sheets aren't loaded.
 pub fn compute_styles(document: &Document) -> Styles {
+    compute_styles_with_state(document, ElementState::default())
+}
+
+/// Like [`compute_styles`], with `state` saying which elements match
+/// `:hover` and `:active`.
+///
+/// Everything is recomputed, so a page restyled on every hover change
+/// costs a full cascade each time; [`Styles::depends_on_element_state`]
+/// says when that can be skipped.
+pub fn compute_styles_with_state(document: &Document, state: ElementState) -> Styles {
     let author: Vec<Stylesheet> = document
         .descendants(NodeId::DOCUMENT)
         .filter(|&id| is_css_style_element(document, id))
@@ -97,7 +116,7 @@ pub fn compute_styles(document: &Document) -> Styles {
         .chain(author.iter().map(|sheet| (Origin::Author, sheet)))
         .collect();
 
-    let mut matcher = Matcher::new(document);
+    let mut matcher = Matcher::new(document, state);
     let mut styles = Styles::default();
     let mut root_font_size = ComputedStyle::initial().font_size;
 
@@ -128,6 +147,7 @@ pub fn compute_styles(document: &Document) -> Styles {
             _ => {}
         }
     }
+    styles.depends_on_state = matcher.consulted_state();
     styles
 }
 
@@ -311,6 +331,16 @@ impl Context<'_> {
             (L::ListStyleType, SpecifiedValue::ListStyleType(kind)) => {
                 style.list_style_type = *kind;
             }
+            (L::TextDecorationLine, SpecifiedValue::TextDecorationLine(line)) => {
+                style.text_decoration_line = *line;
+            }
+            (L::TextDecorationStyle, SpecifiedValue::TextDecorationStyle(kind)) => {
+                style.text_decoration_style = *kind;
+            }
+            (L::TextDecorationColor, SpecifiedValue::Color(color)) => {
+                style.text_decoration_color = color.resolve(style.color);
+            }
+            (L::Cursor, SpecifiedValue::Cursor(cursor)) => style.cursor = *cursor,
             (id, value) => unreachable!("{value:?} isn't a value of {id:?}"),
         }
     }
@@ -336,6 +366,7 @@ fn set_initial(style: &mut ComputedStyle, id: LonghandId) {
         LonghandId::BorderWidth(side) => style.border.get_mut(side).width = MEDIUM_BORDER_WIDTH,
         // The initial border color is currentcolor.
         LonghandId::BorderColor(side) => style.border.get_mut(side).color = style.color,
+        LonghandId::TextDecorationColor => style.text_decoration_color = style.color,
         _ => copy_property(style, ComputedStyle::initial(), id),
     }
 }
@@ -362,5 +393,9 @@ fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, id: Longhand
         L::TextAlign => style.text_align = source.text_align,
         L::WhiteSpace => style.white_space = source.white_space,
         L::ListStyleType => style.list_style_type = source.list_style_type,
+        L::TextDecorationLine => style.text_decoration_line = source.text_decoration_line,
+        L::TextDecorationStyle => style.text_decoration_style = source.text_decoration_style,
+        L::TextDecorationColor => style.text_decoration_color = source.text_decoration_color,
+        L::Cursor => style.cursor = source.cursor,
     }
 }

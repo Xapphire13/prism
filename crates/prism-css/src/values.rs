@@ -630,3 +630,200 @@ pub(crate) fn list_style_type_keyword(name: &str) -> Option<ListStyleType> {
         _ => return None,
     })
 }
+
+/// The lines `text-decoration-line` draws. Each is drawn across the text of
+/// the element and its inline descendants; see [`ComputedStyle`] for how
+/// they propagate.
+///
+/// [`ComputedStyle`]: crate::ComputedStyle
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TextDecorationLine {
+    pub underline: bool,
+    pub overline: bool,
+    pub line_through: bool,
+}
+
+impl TextDecorationLine {
+    /// `none`.
+    pub const NONE: Self = Self {
+        underline: false,
+        overline: false,
+        line_through: false,
+    };
+
+    /// Whether no line is drawn.
+    pub fn is_none(self) -> bool {
+        self == Self::NONE
+    }
+}
+
+/// How text decoration lines are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextDecorationStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    Wavy,
+}
+
+/// The pointer's appearance over an element, from `cursor`. Images given
+/// with `url()` aren't supported, so their fallback keyword is used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Cursor {
+    /// The platform's choice: a text cursor over text, the arrow elsewhere.
+    #[default]
+    Auto,
+    Default,
+    None,
+    ContextMenu,
+    Help,
+    Pointer,
+    Progress,
+    Wait,
+    Cell,
+    Crosshair,
+    Text,
+    VerticalText,
+    Alias,
+    Copy,
+    Move,
+    NoDrop,
+    NotAllowed,
+    Grab,
+    Grabbing,
+    EResize,
+    NResize,
+    NeResize,
+    NwResize,
+    SResize,
+    SeResize,
+    SwResize,
+    WResize,
+    EwResize,
+    NsResize,
+    NeswResize,
+    NwseResize,
+    ColResize,
+    RowResize,
+    AllScroll,
+    ZoomIn,
+    ZoomOut,
+}
+
+pub(crate) fn text_decoration_style_keyword(name: &str) -> Option<TextDecorationStyle> {
+    Some(match name {
+        "solid" => TextDecorationStyle::Solid,
+        "double" => TextDecorationStyle::Double,
+        "dotted" => TextDecorationStyle::Dotted,
+        "dashed" => TextDecorationStyle::Dashed,
+        "wavy" => TextDecorationStyle::Wavy,
+        _ => return None,
+    })
+}
+
+/// `none`, or any of `underline`, `overline`, `line-through` and `blink`
+/// once each. Blinking isn't drawn.
+pub(crate) fn parse_text_decoration_line(input: &mut Parser) -> Result<TextDecorationLine, ()> {
+    if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
+        return Ok(TextDecorationLine::NONE);
+    }
+    let mut line = TextDecorationLine::NONE;
+    let mut blink = false;
+    let mut any = false;
+    while let Ok(()) = input.try_parse(|i| {
+        let name = i.expect_ident().map_err(|_| ())?.to_ascii_lowercase();
+        let flag = match name.as_str() {
+            "underline" => &mut line.underline,
+            "overline" => &mut line.overline,
+            "line-through" => &mut line.line_through,
+            "blink" => &mut blink,
+            _ => return Err(()),
+        };
+        if std::mem::replace(flag, true) {
+            return Err(());
+        }
+        Ok(())
+    }) {
+        any = true;
+    }
+    if any { Ok(line) } else { Err(()) }
+}
+
+pub(crate) fn cursor_keyword(name: &str) -> Option<Cursor> {
+    use Cursor as C;
+    Some(match name {
+        "auto" => C::Auto,
+        "default" => C::Default,
+        "none" => C::None,
+        "context-menu" => C::ContextMenu,
+        "help" => C::Help,
+        "pointer" => C::Pointer,
+        "progress" => C::Progress,
+        "wait" => C::Wait,
+        "cell" => C::Cell,
+        "crosshair" => C::Crosshair,
+        "text" => C::Text,
+        "vertical-text" => C::VerticalText,
+        "alias" => C::Alias,
+        "copy" => C::Copy,
+        "move" => C::Move,
+        "no-drop" => C::NoDrop,
+        "not-allowed" => C::NotAllowed,
+        "grab" => C::Grab,
+        "grabbing" => C::Grabbing,
+        "e-resize" => C::EResize,
+        "n-resize" => C::NResize,
+        "ne-resize" => C::NeResize,
+        "nw-resize" => C::NwResize,
+        "s-resize" => C::SResize,
+        "se-resize" => C::SeResize,
+        "sw-resize" => C::SwResize,
+        "w-resize" => C::WResize,
+        "ew-resize" => C::EwResize,
+        "ns-resize" => C::NsResize,
+        "nesw-resize" => C::NeswResize,
+        "nwse-resize" => C::NwseResize,
+        "col-resize" => C::ColResize,
+        "row-resize" => C::RowResize,
+        "all-scroll" => C::AllScroll,
+        "zoom-in" => C::ZoomIn,
+        "zoom-out" => C::ZoomOut,
+        _ => return None,
+    })
+}
+
+/// `[<url> [<x> <y>]?,]* <keyword>`. Images aren't loaded, so only the
+/// keyword is kept.
+pub(crate) fn parse_cursor(input: &mut Parser) -> Result<Cursor, ()> {
+    loop {
+        let image = input.try_parse(|i| -> Result<(), cssparser::ParseError<()>> {
+            match i.next()?.clone() {
+                cssparser::Token::UnquotedUrl(_) => {}
+                cssparser::Token::Function(name)
+                    if name.eq_ignore_ascii_case("url")
+                        || name.eq_ignore_ascii_case("image-set") =>
+                {
+                    i.parse_nested_block(|block| {
+                        while block.next().is_ok() {}
+                        Ok::<_, cssparser::ParseError<()>>(())
+                    })?;
+                }
+                _ => return Err(cssparser::ParseError::custom(())),
+            }
+            // An optional hotspot.
+            let _ = i.try_parse(|i| -> Result<(), cssparser::ParseError<()>> {
+                i.expect_number()?;
+                i.expect_number()?;
+                Ok(())
+            });
+            i.expect_comma()?;
+            Ok(())
+        });
+        if image.is_err() {
+            break;
+        }
+    }
+    parse_keyword(input, cursor_keyword)
+}

@@ -3,6 +3,8 @@
 //! [`compute_styles`] gives every element of a [`prism_dom::Document`] a
 //! [`ComputedStyle`], from a built-in user-agent style sheet, the document's
 //! `<style>` elements and its `style` attributes.
+//! [`compute_styles_with_state`] also takes what the user is doing to the
+//! page, such as which element is hovered, for `:hover` and `:active`.
 
 mod cascade;
 mod color;
@@ -12,13 +14,15 @@ mod style;
 mod stylesheet;
 mod values;
 
-pub use cascade::{Styles, compute_styles, user_agent_stylesheet};
+pub use cascade::{Styles, compute_styles, compute_styles_with_state, user_agent_stylesheet};
 pub use color::Color;
+pub use selector::ElementState;
 pub use style::ComputedStyle;
 pub use stylesheet::Stylesheet;
 pub use values::{
-    BorderSide, BorderStyle, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
-    LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Side, TextAlign, WhiteSpace,
+    BorderSide, BorderStyle, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight,
+    GenericFontFamily, LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Side,
+    TextAlign, TextDecorationLine, TextDecorationStyle, WhiteSpace,
 };
 
 #[cfg(test)]

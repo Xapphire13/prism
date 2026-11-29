@@ -41,7 +41,7 @@ pre, listing, plaintext, xmp { white-space: pre; }
 small { font-size: smaller; }
 big { font-size: larger; }
 mark { background-color: yellow; color: black; }
-a[href] { color: #0000ee; }
+a:link { color: #0000ee; text-decoration: underline; cursor: pointer; }
 
 hr {
   color: gray;

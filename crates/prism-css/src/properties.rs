@@ -7,11 +7,13 @@ use cssparser::{Parser, match_ignore_ascii_case};
 
 use crate::color::{SpecifiedColor, parse_color};
 use crate::values::{
-    BorderStyle, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType, Side,
+    BorderStyle, Cursor, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType, Side,
     SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight, TextAlign,
-    WhiteSpace, border_style_keyword, display_keyword, font_style_keyword, list_style_type_keyword,
-    parse_border_width, parse_font_family, parse_font_size, parse_font_weight, parse_keyword,
-    parse_length, parse_line_height, text_align_keyword, white_space_keyword,
+    TextDecorationLine, TextDecorationStyle, WhiteSpace, border_style_keyword, display_keyword,
+    font_style_keyword, list_style_type_keyword, parse_border_width, parse_cursor,
+    parse_font_family, parse_font_size, parse_font_weight, parse_keyword, parse_length,
+    parse_line_height, parse_text_decoration_line, text_align_keyword,
+    text_decoration_style_keyword, white_space_keyword,
 };
 
 /// A supported longhand property.
@@ -35,6 +37,10 @@ pub(crate) enum LonghandId {
     TextAlign,
     WhiteSpace,
     ListStyleType,
+    TextDecorationLine,
+    TextDecorationStyle,
+    TextDecorationColor,
+    Cursor,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -42,7 +48,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 33;
+    pub(crate) const COUNT: usize = 37;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -67,6 +73,10 @@ impl LonghandId {
             Self::TextAlign,
             Self::WhiteSpace,
             Self::ListStyleType,
+            Self::TextDecorationLine,
+            Self::TextDecorationStyle,
+            Self::TextDecorationColor,
+            Self::Cursor,
             Self::Margin(Top),
             Self::Margin(Right),
             Self::Margin(Bottom),
@@ -108,6 +118,10 @@ impl LonghandId {
             Self::BorderWidth(s) => 21 + side(s),
             Self::BorderStyle(s) => 25 + side(s),
             Self::BorderColor(s) => 29 + side(s),
+            Self::TextDecorationLine => 33,
+            Self::TextDecorationStyle => 34,
+            Self::TextDecorationColor => 35,
+            Self::Cursor => 36,
         }
     }
 
@@ -124,6 +138,7 @@ impl LonghandId {
                 | Self::TextAlign
                 | Self::WhiteSpace
                 | Self::ListStyleType
+                | Self::Cursor
         )
     }
 }
@@ -155,6 +170,9 @@ pub(crate) enum SpecifiedValue {
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
     ListStyleType(ListStyleType),
+    TextDecorationLine(TextDecorationLine),
+    TextDecorationStyle(TextDecorationStyle),
+    Cursor(Cursor),
 }
 
 /// One longhand declaration, after shorthand expansion.
@@ -193,6 +211,15 @@ fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         "text-align" => one(L::TextAlign),
         "white-space" => one(L::WhiteSpace),
         "list-style-type" | "list-style" => one(L::ListStyleType),
+        "text-decoration-line" => one(L::TextDecorationLine),
+        "text-decoration-style" => one(L::TextDecorationStyle),
+        "text-decoration-color" => one(L::TextDecorationColor),
+        "text-decoration" => Some(vec![
+            L::TextDecorationLine,
+            L::TextDecorationStyle,
+            L::TextDecorationColor,
+        ]),
+        "cursor" => one(L::Cursor),
         "font" => Some(vec![
             L::FontStyle,
             L::FontWeight,
@@ -256,6 +283,7 @@ pub(crate) fn parse_property(name: &str, input: &mut Parser) -> Result<Longhands
         "background" => vec![(L::BackgroundColor, parse_background(input)?)],
         "list-style" => vec![(L::ListStyleType, parse_list_style(input)?)],
         "font" => parse_font(input)?,
+        "text-decoration" => parse_text_decoration(input)?,
         "margin" | "padding" | "border-width" | "border-style" | "border-color" => {
             let longhand = ids[0];
             let values = parse_four_sides(input, |i| parse_longhand(longhand, i))?;
@@ -298,7 +326,7 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
     use LonghandId as L;
     Ok(match id {
         L::Display => SpecifiedValue::Display(parse_keyword(input, display_keyword)?),
-        L::Color | L::BackgroundColor | L::BorderColor(_) => {
+        L::Color | L::BackgroundColor | L::BorderColor(_) | L::TextDecorationColor => {
             SpecifiedValue::Color(parse_color(input)?)
         }
         L::Margin(_) => length(
@@ -338,6 +366,14 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
         L::ListStyleType => {
             SpecifiedValue::ListStyleType(parse_keyword(input, list_style_type_keyword)?)
         }
+        L::TextDecorationLine => {
+            SpecifiedValue::TextDecorationLine(parse_text_decoration_line(input)?)
+        }
+        L::TextDecorationStyle => SpecifiedValue::TextDecorationStyle(parse_keyword(
+            input,
+            text_decoration_style_keyword,
+        )?),
+        L::Cursor => SpecifiedValue::Cursor(parse_cursor(input)?),
     })
 }
 
@@ -421,6 +457,76 @@ fn parse_background(input: &mut Parser) -> Result<SpecifiedValue, ()> {
     Ok(SpecifiedValue::Color(color.unwrap_or(
         SpecifiedColor::Rgba(crate::Color::TRANSPARENT),
     )))
+}
+
+/// The `text-decoration` shorthand: `<line> || <style> || <color>`, plus a
+/// thickness, which is accepted and ignored. Parts left out reset to their
+/// initial values.
+fn parse_text_decoration(input: &mut Parser) -> Result<Longhands, ()> {
+    use LonghandId as L;
+    let (mut line, mut style, mut color, mut thickness) = (None, None, None, false);
+    while !input.is_exhausted() {
+        if line.is_none()
+            && let Ok(l) = input.try_parse(|i| {
+                parse_text_decoration_line(i).map_err(|()| i.new_error_for_next_token::<()>())
+            })
+        {
+            line = Some(l);
+        } else if style.is_none()
+            && let Ok(s) = input.try_parse(|i| {
+                parse_keyword(i, text_decoration_style_keyword)
+                    .map_err(|()| i.new_error_for_next_token::<()>())
+            })
+        {
+            style = Some(s);
+        } else if color.is_none()
+            && let Ok(c) =
+                input.try_parse(|i| parse_color(i).map_err(|()| i.new_error_for_next_token::<()>()))
+        {
+            color = Some(c);
+        } else if !thickness
+            && input
+                .try_parse(|i| {
+                    if i.try_parse(|i| i.expect_ident_matching("auto")).is_ok()
+                        || i.try_parse(|i| i.expect_ident_matching("from-font"))
+                            .is_ok()
+                    {
+                        return Ok(());
+                    }
+                    parse_length(
+                        i,
+                        LengthRules {
+                            percent: true,
+                            ..Default::default()
+                        },
+                    )
+                    .map(drop)
+                    .map_err(|()| i.new_error_for_next_token::<()>())
+                })
+                .is_ok()
+        {
+            thickness = true;
+        } else {
+            return Err(());
+        }
+    }
+    if line.is_none() && style.is_none() && color.is_none() && !thickness {
+        return Err(());
+    }
+    Ok(vec![
+        (
+            L::TextDecorationLine,
+            SpecifiedValue::TextDecorationLine(line.unwrap_or_default()),
+        ),
+        (
+            L::TextDecorationStyle,
+            SpecifiedValue::TextDecorationStyle(style.unwrap_or_default()),
+        ),
+        (
+            L::TextDecorationColor,
+            SpecifiedValue::Color(color.unwrap_or(SpecifiedColor::CurrentColor)),
+        ),
+    ])
 }
 
 /// The `list-style` shorthand, of which only the marker type is supported.

@@ -64,7 +64,7 @@ struct Builder<'a> {
 
 /// A child of a block container, before inline runs are grouped.
 enum Child<'a> {
-    Block(BlockBox<'a>),
+    Block(Box<BlockBox<'a>>),
     Inline(InlineItem<'a>),
 }
 
@@ -87,20 +87,20 @@ impl<'a> Builder<'a> {
                     match child_style.display {
                         Display::None => {}
                         Display::Block => {
-                            children.push(Child::Block(self.block(
+                            children.push(Child::Block(Box::new(self.block(
                                 child,
                                 Cow::Borrowed(child_style),
                                 None,
-                            )));
+                            ))));
                         }
                         Display::ListItem => {
                             let marker = marker_for(child_style.list_style_type, ordinal);
                             ordinal += 1;
-                            children.push(Child::Block(self.block(
+                            children.push(Child::Block(Box::new(self.block(
                                 child,
                                 Cow::Borrowed(child_style),
                                 marker,
-                            )));
+                            ))));
                         }
                         Display::Inline if element.is_html("br") => {
                             children.push(Child::Inline(InlineItem::LineBreak(child_style)));
@@ -108,11 +108,11 @@ impl<'a> Builder<'a> {
                         // An inline element holding blocks is laid out as a
                         // block, rather than split around them.
                         Display::Inline if self.has_block_descendant(child) => {
-                            children.push(Child::Block(self.block(
+                            children.push(Child::Block(Box::new(self.block(
                                 child,
                                 Cow::Borrowed(child_style),
                                 None,
-                            )));
+                            ))));
                         }
                         Display::Inline => {
                             children.push(Child::Inline(self.inline(child, child_style)));
@@ -169,7 +169,7 @@ impl<'a> Builder<'a> {
                 Child::Inline(item) => run.push(item),
                 Child::Block(block) => {
                     flush(&mut run, &mut blocks);
-                    blocks.push(block);
+                    blocks.push(*block);
                 }
             }
         }

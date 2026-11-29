@@ -4,8 +4,9 @@ use std::sync::{Arc, LazyLock};
 
 use crate::Color;
 use crate::values::{
-    BorderSide, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
-    LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, TextAlign, WhiteSpace,
+    BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
+    LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, TextAlign,
+    TextDecorationLine, TextDecorationStyle, WhiteSpace,
 };
 
 /// The computed values of every supported property for one element: what
@@ -33,6 +34,16 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
     pub list_style_type: ListStyleType,
+    /// The lines this element itself decorates its text with. Not
+    /// inherited: as CSS says, they propagate to the text of inline
+    /// descendants (and of in-flow block descendants) at layout, drawn in
+    /// this element's decoration color and style.
+    pub text_decoration_line: TextDecorationLine,
+    pub text_decoration_style: TextDecorationStyle,
+    /// `currentcolor` is already resolved to this element's color.
+    pub text_decoration_color: Color,
+    /// The pointer over this element. Inherited.
+    pub cursor: Cursor,
 }
 
 static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
@@ -56,6 +67,10 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     text_align: TextAlign::Left,
     white_space: WhiteSpace::Normal,
     list_style_type: ListStyleType::Disc,
+    text_decoration_line: TextDecorationLine::NONE,
+    text_decoration_style: TextDecorationStyle::Solid,
+    text_decoration_color: Color::BLACK,
+    cursor: Cursor::Auto,
 });
 
 impl ComputedStyle {

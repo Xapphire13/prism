@@ -57,10 +57,10 @@ fn parses_rules_and_skips_at_rules() {
 #[test]
 fn drops_invalid_selectors_and_unsupported_pseudo_classes() {
     let sheet = Stylesheet::parse(
-        "p::nope { color: red } a:hover { color: red } p::before { color: red } \
-         p:first-child, p:not(.x) { color: red }",
+        "p::nope { color: red } a:focus-visible { color: red } p::before { color: red } \
+         p:first-child, p:not(.x) { color: red } a:hover, a:active { color: red }",
     );
-    assert_eq!(sheet.len(), 1);
+    assert_eq!(sheet.len(), 2);
 }
 
 #[test]
@@ -610,4 +610,191 @@ fn text_nodes_use_their_parents_style() {
         .find(|&id| matches!(document.node(id).data, prism_dom::NodeData::Comment(_)))
         .unwrap();
     assert!(styles.get(comment).is_none());
+}
+
+// Interactive pseudo-classes.
+
+/// The computed style of every element with an id, for `html` styled with
+/// `state` built from the ids `hovered` and `active`.
+fn styles_with_state(
+    html: &str,
+    hovered: Option<&str>,
+    active: Option<&str>,
+) -> (Document, Styles) {
+    let document = Document::parse_html(html);
+    let find = |id: Option<&str>| id.map(|id| document.element_by_id(id).expect("no such id"));
+    let state = ElementState {
+        hovered: find(hovered),
+        active: find(active),
+    };
+    let styles = compute_styles_with_state(&document, state);
+    (document, styles)
+}
+
+fn color_of(document: &Document, styles: &Styles, id: &str) -> Color {
+    styles[document.element_by_id(id).unwrap()].color
+}
+
+const HOVER_PAGE: &str = "<!DOCTYPE html><style>\
+    :hover { color: red } \
+    #inner:active { color: blue } \
+    </style><body><div id=outer><p id=mid><span id=inner>x</span><span id=sib>y</span></p></div>";
+
+#[test]
+fn hover_matches_the_element_and_its_ancestors() {
+    let (document, styles) = styles_with_state(HOVER_PAGE, Some("inner"), None);
+    let red = Color::rgb(255, 0, 0);
+    for id in ["outer", "mid", "inner"] {
+        assert_eq!(color_of(&document, &styles, id), red, "#{id}");
+    }
+    assert!(styles.depends_on_element_state());
+}
+
+#[test]
+fn hover_does_not_reach_descendants_or_siblings() {
+    let html = "<!DOCTYPE html><style>span:hover { color: red }</style>\
+        <p><span id=a><span id=b>x</span></span><span id=c>y</span></p>";
+    let (document, styles) = styles_with_state(html, Some("a"), None);
+    let red = Color::rgb(255, 0, 0);
+    assert_eq!(color_of(&document, &styles, "a"), red);
+    // #b inherits red from #a, but doesn't match itself: check with a
+    // property that doesn't inherit.
+    let html = "<!DOCTYPE html><style>span:hover { background-color: red }</style>\
+        <p><span id=a><span id=b>x</span></span><span id=c>y</span></p>";
+    let (document, styles) = styles_with_state(html, Some("a"), None);
+    let background = |id| styles[document.element_by_id(id).unwrap()].background_color;
+    assert_eq!(background("a"), red);
+    assert!(background("b").is_transparent());
+    assert!(background("c").is_transparent());
+}
+
+#[test]
+fn active_matches_the_pressed_chain() {
+    let (document, styles) = styles_with_state(HOVER_PAGE, Some("inner"), Some("inner"));
+    assert_eq!(color_of(&document, &styles, "inner"), Color::rgb(0, 0, 255));
+    let (document, styles) = styles_with_state(HOVER_PAGE, None, Some("sib"));
+    assert_eq!(color_of(&document, &styles, "inner"), Color::BLACK);
+}
+
+#[test]
+fn nothing_hovered_matches_no_hover_rules() {
+    let (document, styles) = styles_with_state(HOVER_PAGE, None, None);
+    assert_eq!(color_of(&document, &styles, "inner"), Color::BLACK);
+}
+
+#[test]
+fn styles_without_state_rules_say_so() {
+    let (_, styles) = styles_with_state("<p id=x>hi", Some("x"), None);
+    assert!(!styles.depends_on_element_state());
+    // A rule that can't match any element never gets as far as `:hover`.
+    let (_, styles) = styles_with_state(
+        "<style>blink:hover { color: red }</style><p id=x>hi",
+        Some("x"),
+        None,
+    );
+    assert!(!styles.depends_on_element_state());
+}
+
+#[test]
+fn link_pseudo_classes() {
+    let html = "<!DOCTYPE html><style>\
+        a { color: black } \
+        :link { background-color: lime } \
+        :any-link { color: green } \
+        :visited { color: red !important } \
+        :focus { color: red !important } \
+        </style><body><a id=link href=x>x</a><a id=bare>y</a><area id=area href=z>";
+    let (document, styles) = styles_with_state(html, None, None);
+    let style = |id| &styles[document.element_by_id(id).unwrap()];
+    let green = Color::rgb(0, 128, 0);
+    assert_eq!(style("link").color, green);
+    assert_eq!(style("link").background_color, Color::rgb(0, 255, 0));
+    assert_eq!(style("area").color, green);
+    assert_eq!(style("bare").color, Color::BLACK);
+    assert!(style("bare").background_color.is_transparent());
+}
+
+#[test]
+fn user_agent_styles_links() {
+    let link = style_with("", "<a id=t href=x>x</a>");
+    assert_eq!(link.color, Color::rgb(0, 0, 0xee));
+    assert!(link.text_decoration_line.underline);
+    assert_eq!(link.cursor, Cursor::Pointer);
+    let anchor = style_with("", "<a id=t name=x>x</a>");
+    assert!(anchor.text_decoration_line.is_none());
+    assert_eq!(anchor.cursor, Cursor::Auto);
+}
+
+// Text decoration and cursor.
+
+#[test]
+fn parses_text_decoration() {
+    let style = style_with(
+        "#t { color: rgb(1, 2, 3); text-decoration: underline overline dashed }",
+        "<p id=t>",
+    );
+    assert_eq!(
+        style.text_decoration_line,
+        TextDecorationLine {
+            underline: true,
+            overline: true,
+            line_through: false,
+        }
+    );
+    assert_eq!(style.text_decoration_style, TextDecorationStyle::Dashed);
+    // currentcolor, resolved.
+    assert_eq!(style.text_decoration_color, Color::rgb(1, 2, 3));
+
+    let style = style_with(
+        "#t { text-decoration: line-through red 2px; text-decoration-style: wavy }",
+        "<p id=t>",
+    );
+    assert!(style.text_decoration_line.line_through);
+    assert_eq!(style.text_decoration_color, Color::rgb(255, 0, 0));
+    assert_eq!(style.text_decoration_style, TextDecorationStyle::Wavy);
+
+    // The shorthand resets parts left out.
+    let style = style_with(
+        "#t { text-decoration-color: red; text-decoration-style: dotted; text-decoration: none }",
+        "<p id=t>",
+    );
+    assert!(style.text_decoration_line.is_none());
+    assert_eq!(style.text_decoration_style, TextDecorationStyle::Solid);
+    assert_eq!(style.text_decoration_color, Color::BLACK);
+
+    // Invalid values are dropped.
+    for bad in [
+        "underline underline",
+        "none underline",
+        "solid dashed",
+        "frob",
+    ] {
+        let style = style_with(
+            &format!("#t {{ text-decoration: underline; text-decoration: {bad} }}"),
+            "<p id=t>",
+        );
+        assert!(style.text_decoration_line.underline, "{bad}");
+    }
+}
+
+#[test]
+fn text_decoration_is_not_inherited() {
+    let style = style_with("p { text-decoration: underline }", "<p><span id=t>x</span>");
+    assert!(style.text_decoration_line.is_none());
+}
+
+#[test]
+fn parses_cursor() {
+    let cursor = |value: &str| style_with(&format!("#t {{ cursor: {value} }}"), "<p id=t>").cursor;
+    assert_eq!(cursor("pointer"), Cursor::Pointer);
+    assert_eq!(cursor("TEXT"), Cursor::Text);
+    assert_eq!(cursor("not-allowed"), Cursor::NotAllowed);
+    assert_eq!(cursor("url(hand.png), pointer"), Cursor::Pointer);
+    assert_eq!(cursor("url('a.cur') 4 4, url(b.png), move"), Cursor::Move);
+    // A list without a keyword at the end is invalid.
+    assert_eq!(cursor("url(hand.png)"), Cursor::Auto);
+    assert_eq!(cursor("hand"), Cursor::Auto);
+    // Inherited.
+    let style = style_with("p { cursor: wait }", "<p><span id=t>x</span>");
+    assert_eq!(style.cursor, Cursor::Wait);
 }
