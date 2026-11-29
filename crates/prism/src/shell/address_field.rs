@@ -74,6 +74,7 @@ fn tab_address_field(browser: Signal<Browser>, id: TabId) -> impl View {
         input = input.focus_handle(focus);
     }
 
+    let active = fernui::window_is_active();
     let field = hstack((
         lucide::file_text()
             .color(ThemeColor::SecondaryText)
@@ -86,9 +87,10 @@ fn tab_address_field(browser: Signal<Browser>, id: TabId) -> impl View {
     .fill_width()
     .background(ThemeColor::Separator)
     .clip_rounded(8.0)
-    // No edge, like the rest of the shell, until it has focus.
+    // No edge, like the rest of the shell, until it has focus in the
+    // active window.
     .border_with(2.0, move || {
-        if focus.is_some_and(FocusHandle::is_focused) {
+        if focus.is_some_and(FocusHandle::is_focused) && active.get() {
             ThemeColor::FocusRing.into()
         } else {
             Color::TRANSPARENT.into()

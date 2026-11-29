@@ -318,6 +318,51 @@ mod tests {
         });
     }
 
+    /// How many pixels in the row through the address field's top edge
+    /// are the focus ring's blue, at 2× scale.
+    fn ring_pixels(window: &mut Snapshot) -> usize {
+        let png = window.render_png().expect("render failed");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        // The 32-point field is centred in the toolbar, so its top edge
+        // is at 10 points; the ring is its outermost 2.
+        let top = (TOOLBAR_HEIGHT - 32.0) / 2.0 + 1.0;
+        let row = (top * 2.0) as usize * info.width as usize * 4;
+        pixels[row..row + info.width as usize * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[2] > p[0].saturating_add(60))
+            .count()
+    }
+
+    #[test]
+    fn focus_ring_shows_only_while_focused_in_the_active_window() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let snapshot = |active: bool| {
+                let browser = signal(Browser::new(Location::Welcome));
+                Snapshot::new(shell(browser, Lights::Fake), 1280.0, 800.0, 2.0)
+                    .appearance(appearance)
+                    .window_active(active)
+            };
+            let mut unfocused = snapshot(true);
+            assert_eq!(ring_pixels(&mut unfocused), 0, "no ring without focus");
+
+            let mut active = snapshot(true);
+            key(&mut active, "l");
+            assert!(address_field(&active).focused);
+            assert!(ring_pixels(&mut active) > 1000, "a ring while focused");
+
+            let mut inactive = snapshot(false);
+            key(&mut inactive, "l");
+            assert!(address_field(&inactive).focused);
+            assert_eq!(ring_pixels(&mut inactive), 0, "no ring while inactive");
+        }
+    }
+
     #[test]
     fn toolbar_starts_at_the_margin_without_traffic_lights() {
         // Snapshots have no window controls, as in full screen.
