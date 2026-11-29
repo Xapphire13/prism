@@ -352,3 +352,210 @@ fn canvas_takes_the_body_background() {
     let body_box = laid.boxes().find(|b| b.node == Some(body)).unwrap();
     assert!(body_box.background.is_transparent());
 }
+
+// Hit-testing.
+
+impl Laid {
+    /// The id of the element hit at `(x, y)`, or `None` for no hit or an
+    /// element without an id.
+    fn hit(&self, x: f32, y: f32) -> Option<String> {
+        let hit = self.layout.hit_test(x, y)?;
+        let element = self.document.node(hit.node).as_element()?;
+        Some(element.id().unwrap_or(&element.name.local).to_owned())
+    }
+}
+
+#[test]
+fn hit_tests_nested_blocks() {
+    let laid = Laid::new(
+        &page(
+            "div { height: 50px } #inner { margin-left: 20px; width: 30px }",
+            "<div id=outer><div id=inner></div></div><div id=next></div>",
+        ),
+        200.0,
+    );
+    assert_eq!(laid.hit(25.0, 10.0).as_deref(), Some("inner"));
+    assert_eq!(laid.hit(5.0, 10.0).as_deref(), Some("outer"));
+    assert_eq!(laid.hit(60.0, 10.0).as_deref(), Some("outer"));
+    assert_eq!(laid.hit(25.0, 60.0).as_deref(), Some("next"));
+}
+
+#[test]
+fn hit_tests_later_siblings_on_top() {
+    // A negative margin pulls #b up over #a.
+    let laid = Laid::new(
+        &page(
+            "div { height: 40px } #b { margin-top: -20px }",
+            "<div id=a></div><div id=b></div>",
+        ),
+        200.0,
+    );
+    assert_eq!(laid.hit(10.0, 10.0).as_deref(), Some("a"));
+    assert_eq!(laid.hit(10.0, 30.0).as_deref(), Some("b"));
+}
+
+#[test]
+fn hit_tests_points_outside_everything() {
+    let laid = Laid::new(&page("div { height: 40px }", "<div id=a></div>"), 200.0);
+    assert_eq!(laid.hit(10.0, 500.0), None);
+    assert_eq!(laid.hit(-5.0, 10.0), None);
+    assert_eq!(laid.hit(250.0, 10.0), None);
+    let empty = Laid::new("", 200.0);
+    assert_eq!(empty.layout.hit_test(10.0, 10.0), None);
+}
+
+#[test]
+fn hit_tests_text_runs_and_nested_inlines() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; font: 20px/30px sans-serif }",
+            "<p id=p>aaaa<a id=link href=x>bbbb<em id=em>cccc</em>bbbb</a>aaaa</p>",
+        ),
+        2000.0,
+    );
+    let text = laid.text("p");
+    let mut hits = Vec::new();
+    // Walk across the line, noting each change of element.
+    let mut x = 1.0;
+    while x < text.layout.width() {
+        let hit = laid.hit(x, 15.0).unwrap();
+        if hits.last() != Some(&hit) {
+            hits.push(hit);
+        }
+        x += 1.0;
+    }
+    assert_eq!(hits, ["p", "link", "em", "link", "p"]);
+    // Past the end of the text is the paragraph itself.
+    assert_eq!(laid.hit(1500.0, 15.0).as_deref(), Some("p"));
+
+    // Text offsets advance along the line.
+    let offset = |x| laid.layout.hit_test(x, 15.0).unwrap().text_offset.unwrap();
+    assert_eq!(offset(0.5), 0);
+    assert!(offset(30.0) > offset(10.0));
+}
+
+#[test]
+fn hit_tests_wrapped_inlines_and_their_padding() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; font: 20px/30px sans-serif } \
+             #pad { padding: 20px 0; background: yellow }",
+            "<p id=p>word word word <span id=pad>padded</span></p><p id=q>x</p>",
+        ),
+        2000.0,
+    );
+    let piece = laid.text("p").inlines[0].rects[0].rect;
+    let cx = piece.x + piece.width / 2.0;
+    // On the text.
+    assert_eq!(laid.hit(cx, 15.0).as_deref(), Some("pad"));
+    // In the padding below the line box, over the next paragraph: the
+    // next paragraph is painted later, so it's on top.
+    assert!(piece.bottom() > 35.0);
+    assert_eq!(laid.hit(cx, 35.0).as_deref(), Some("q"));
+
+    // Text wraps onto a second line, still inside the link.
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; font: 20px/30px sans-serif; width: 120px }",
+            "<p id=p>aa <a id=link href=x>bbbb bbbb bbbb</a></p>",
+        ),
+        2000.0,
+    );
+    assert!(laid.line_count("p") > 1);
+    assert_eq!(laid.hit(5.0, 45.0).as_deref(), Some("link"));
+}
+
+#[test]
+fn hit_tests_anonymous_blocks_as_their_parent() {
+    let laid = Laid::new(
+        &page(
+            "body { font: 20px/30px sans-serif }",
+            "<div id=d>loose text<p id=p>para</p></div>",
+        ),
+        400.0,
+    );
+    assert_eq!(laid.hit(5.0, 10.0).as_deref(), Some("d"));
+}
+
+// Text decorations.
+
+fn decorations_at(text: &TextFragment, x: f32) -> TextDecorations {
+    for line in text.layout.lines() {
+        for item in line.items() {
+            if let parley::PositionedLayoutItem::GlyphRun(run) = item
+                && x >= run.offset()
+                && x < run.offset() + run.advance()
+            {
+                return run.style().brush.decorations;
+            }
+        }
+    }
+    panic!("no run at {x}");
+}
+
+#[test]
+fn decorations_propagate_to_inline_descendants() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; font: 20px/30px sans-serif; text-decoration: underline red } \
+             em { text-decoration: line-through blue dotted } \
+             b { text-decoration: underline green }",
+            "<p id=p>aaaa<em>bbbb</em><b>cccc</b></p>",
+        ),
+        2000.0,
+    );
+    let text = laid.text("p");
+    let red = prism_css::Color::rgb(255, 0, 0);
+    let plain = decorations_at(text, 2.0);
+    assert_eq!(plain.underline.unwrap().color, red);
+    assert_eq!(plain.line_through, None);
+
+    let width = text.layout.width();
+    let em = decorations_at(text, width * 0.5);
+    // The paragraph's underline carries on through the <em>, which adds
+    // its own line-through.
+    assert_eq!(em.underline.unwrap().color, red);
+    let through = em.line_through.unwrap();
+    assert_eq!(through.color, prism_css::Color::rgb(0, 0, 255));
+    assert_eq!(through.style, prism_css::TextDecorationStyle::Dotted);
+
+    // The innermost underline wins.
+    let b = decorations_at(text, width - 2.0);
+    assert_eq!(b.underline.unwrap().color, prism_css::Color::rgb(0, 128, 0));
+}
+
+#[test]
+fn decorations_propagate_into_blocks_but_not_markers() {
+    let laid = Laid::new(
+        &page(
+            "div { text-decoration: overline } li { font: 20px sans-serif } \
+             ol { list-style-type: decimal }",
+            "<div><ol><li id=li>item</li></ol>loose</div>",
+        ),
+        400.0,
+    );
+    assert!(decorations_at(laid.text("li"), 2.0).overline.is_some());
+    let marker = laid
+        .get("li")
+        .children
+        .iter()
+        .find_map(|f| match f {
+            Fragment::Marker(m) => Some(m),
+            _ => None,
+        })
+        .unwrap();
+    let MarkerKind::Text { layout, .. } = &marker.kind else {
+        panic!("a decimal marker is text");
+    };
+    for line in layout.lines() {
+        for item in line.items() {
+            if let parley::PositionedLayoutItem::GlyphRun(run) = item {
+                assert!(run.style().brush.decorations.is_empty());
+            }
+        }
+    }
+
+    // The undecorated page has no decorations at all.
+    let laid = Laid::new(&page("", "<p id=p>plain</p>"), 400.0);
+    assert!(decorations_at(laid.text("p"), 2.0).is_empty());
+}

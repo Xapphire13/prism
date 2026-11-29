@@ -2,18 +2,21 @@
 //!
 //! [`LayoutEngine::layout`] turns a [`Document`] and its computed
 //! [`Styles`] into a [`PageLayout`]: a tree of positioned box, text and
-//! marker fragments that painting and hit-testing walk. Text is shaped and
-//! broken into lines by [Parley](parley), which this crate re-exports.
+//! marker fragments that painting walks and [`PageLayout::hit_test`]
+//! searches. Text is shaped and broken into lines by [Parley](parley),
+//! which this crate re-exports.
 
 mod block;
 mod box_tree;
 mod fragment;
+mod hit_test;
 mod inline;
 
 pub use fragment::{
-    BoxFragment, Fragment, InlineFragment, InlineRect, MarkerFragment, MarkerKind, PageLayout,
-    Rect, TextBrush, TextFragment,
+    BoxFragment, Decoration, Fragment, InlineFragment, InlineRect, MarkerFragment, MarkerKind,
+    PageLayout, Rect, TextBrush, TextDecorations, TextFragment,
 };
+pub use hit_test::HitResult;
 pub use parley;
 pub use parley::Layout;
 

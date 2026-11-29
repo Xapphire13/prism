@@ -2,7 +2,7 @@
 //! hit-testing.
 
 use parley::Layout;
-use prism_css::{BorderSide, Color, Edges};
+use prism_css::{BorderSide, Color, ComputedStyle, Edges, TextDecorationStyle};
 use prism_dom::NodeId;
 
 /// An axis-aligned rectangle in px, with y growing downwards.
@@ -57,14 +57,65 @@ impl Rect {
     }
 }
 
-/// The brush text is laid out with: its color, and the inline element it
-/// belongs to.
+/// The brush text is laid out with: its color, its decorations, and the
+/// inline element it belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextBrush {
     pub color: Color,
+    /// The lines drawn over this text, from it and the boxes around it.
+    pub decorations: TextDecorations,
     /// The innermost inline element around this text, as an index into the
     /// laying out text fragment's spans, if any.
     pub(crate) span: Option<u32>,
+}
+
+/// The text decoration lines drawn across a run of text. CSS propagates
+/// a box's decorations to the text of all its in-flow descendants, drawn
+/// in that box's decoration color and style, so these come from every
+/// decorating box the text is in. Where two boxes draw the same kind of
+/// line, only the innermost one's is kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextDecorations {
+    pub underline: Option<Decoration>,
+    pub overline: Option<Decoration>,
+    pub line_through: Option<Decoration>,
+}
+
+/// One text decoration line's color and style.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decoration {
+    pub color: Color,
+    pub style: TextDecorationStyle,
+}
+
+impl TextDecorations {
+    /// No lines.
+    pub const NONE: Self = Self {
+        underline: None,
+        overline: None,
+        line_through: None,
+    };
+
+    /// Whether no line is drawn.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::NONE
+    }
+
+    /// These decorations, from the boxes around an element, with the
+    /// element's own added.
+    pub(crate) fn with(self, style: &ComputedStyle) -> Self {
+        let line = style.text_decoration_line;
+        let own = Decoration {
+            color: style.text_decoration_color,
+            style: style.text_decoration_style,
+        };
+        let pick = |set: bool, outer: Option<Decoration>| if set { Some(own) } else { outer };
+        Self {
+            underline: pick(line.underline, self.underline),
+            overline: pick(line.overline, self.overline),
+            line_through: pick(line.line_through, self.line_through),
+        }
+    }
 }
 
 /// A laid-out page.
@@ -181,6 +232,8 @@ pub struct TextFragment {
     pub layout: Layout<TextBrush>,
     /// Inline elements that draw a background or border, outermost first.
     pub inlines: Vec<InlineFragment>,
+    /// The inline elements in the text, indexed by [`TextBrush`]'s span.
+    pub(crate) spans: Vec<NodeId>,
 }
 
 /// The boxes an inline element (such as a `<span>` with a background)

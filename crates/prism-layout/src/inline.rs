@@ -12,7 +12,7 @@ use prism_css::{BorderSide, ComputedStyle, Edges, GenericFontFamily, TextAlign, 
 use prism_dom::NodeId;
 
 use crate::box_tree::InlineItem;
-use crate::fragment::{InlineFragment, InlineRect, Rect, TextBrush, TextFragment};
+use crate::fragment::{InlineFragment, InlineRect, Rect, TextBrush, TextDecorations, TextFragment};
 
 /// An inline element's box metrics, resolved to px.
 struct Span {
@@ -42,20 +42,21 @@ impl Span {
     }
 }
 
-/// Lays out `items` in a block `width` wide whose style is `container`.
-/// Returns `None` if there's nothing to show, such as only collapsed white
-/// space.
+/// Lays out `items` in a block `width` wide whose style is `container`,
+/// with text drawn with the block's `decorations`. Returns `None` if
+/// there's nothing to show, such as only collapsed white space.
 pub(crate) fn layout_inline(
     layout_cx: &mut LayoutContext<TextBrush>,
     font_cx: &mut FontContext,
     container: &ComputedStyle,
+    decorations: TextDecorations,
     items: &[InlineItem],
     width: f32,
 ) -> Option<TextFragment> {
-    let root = text_style(container, None);
+    let root = text_style(container, None, decorations);
     let mut builder = layout_cx.tree_builder(font_cx, 1.0, true, &root);
     let mut spans = Vec::new();
-    push_items(&mut builder, items, None, &mut spans, width);
+    push_items(&mut builder, items, None, decorations, &mut spans, width);
     let (mut layout, text) = builder.build();
     if text.is_empty() {
         return None;
@@ -75,6 +76,7 @@ pub(crate) fn layout_inline(
         origin: (0.0, 0.0),
         layout,
         inlines,
+        spans: spans.iter().map(|span| span.node).collect(),
     })
 }
 
@@ -89,7 +91,7 @@ pub(crate) fn layout_line(
     let root = TextStyle {
         white_space_collapse: WhiteSpaceCollapse::Preserve,
         text_wrap_mode: TextWrapMode::NoWrap,
-        ..text_style(style, None)
+        ..text_style(style, None, TextDecorations::NONE)
     };
     let mut builder = layout_cx.tree_builder(font_cx, 1.0, true, &root);
     builder.push_text(text);
@@ -103,10 +105,13 @@ fn edge_id(index: usize, end: bool) -> u64 {
     ((index as u64) << 1) | u64::from(end)
 }
 
+/// Pushes `items` inside span `parent` (or the block, if `None`), whose
+/// text is drawn with `decorations`.
 fn push_items(
     builder: &mut TreeBuilder<TextBrush>,
     items: &[InlineItem],
     parent: Option<usize>,
+    decorations: TextDecorations,
     spans: &mut Vec<Span>,
     containing_width: f32,
 ) {
@@ -116,7 +121,7 @@ fn push_items(
             InlineItem::LineBreak(style) => {
                 builder.push_style_span(TextStyle {
                     white_space_collapse: WhiteSpaceCollapse::Preserve,
-                    ..text_style(style, parent.map(|p| p as u32))
+                    ..text_style(style, parent.map(|p| p as u32), decorations)
                 });
                 builder.push_text("\n");
                 builder.pop_style_span();
@@ -124,6 +129,7 @@ fn push_items(
             InlineItem::Span {
                 node,
                 style,
+                decorations: span_decorations,
                 children,
             } => {
                 let resolve = |lp: prism_css::LengthPercentage| lp.resolve(containing_width);
@@ -144,12 +150,19 @@ fn push_items(
                     margin_left: margin(style.margin.left),
                     margin_right: margin(style.margin.right),
                 });
-                builder.push_style_span(text_style(style, Some(index as u32)));
+                builder.push_style_span(text_style(style, Some(index as u32), *span_decorations));
                 let start = spans[index].start_width();
                 if start > 0.0 {
                     builder.push_inline_box(edge_box(edge_id(index, false), start));
                 }
-                push_items(builder, children, Some(index), spans, containing_width);
+                push_items(
+                    builder,
+                    children,
+                    Some(index),
+                    *span_decorations,
+                    spans,
+                    containing_width,
+                );
                 let end = spans[index].end_width();
                 if end > 0.0 {
                     builder.push_inline_box(edge_box(edge_id(index, true), end));
@@ -172,8 +185,13 @@ fn edge_box(id: u64, width: f32) -> InlineBox {
     }
 }
 
-/// Parley's style for text in `style`.
-fn text_style(style: &ComputedStyle, span: Option<u32>) -> TextStyle<'static, 'static, TextBrush> {
+/// Parley's style for text in `style`, inside span `span`, drawn with
+/// `decorations`.
+fn text_style(
+    style: &ComputedStyle,
+    span: Option<u32>,
+    decorations: TextDecorations,
+) -> TextStyle<'static, 'static, TextBrush> {
     let families: Vec<FontFamilyName<'static>> = style
         .font_family
         .iter()
@@ -209,6 +227,7 @@ fn text_style(style: &ComputedStyle, span: Option<u32>) -> TextStyle<'static, 's
         },
         brush: TextBrush {
             color: style.color,
+            decorations,
             span,
         },
         line_height: match style.line_height {

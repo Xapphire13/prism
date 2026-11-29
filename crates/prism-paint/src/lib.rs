@@ -1,17 +1,18 @@
 //! Display lists, and painting them into a Vello scene.
 //!
 //! [`DisplayList::build`] flattens a [`PageLayout`] into backgrounds,
-//! borders, glyph runs and list markers in paint order;
+//! borders, glyph runs, text decorations and list markers in paint order;
 //! [`DisplayList::paint`] draws them into a [`vello::Scene`] at any
 //! offset and scale.
 
 use fernui_core::vello::kurbo::{Affine, BezPath, Cap, Circle, Line, Point, Stroke};
 use fernui_core::vello::peniko::{self, Fill};
 use fernui_core::vello::{self, Scene};
-use prism_css::{BorderSide, BorderStyle, Color, Edges};
-use prism_layout::parley::{FontData, PositionedLayoutItem};
+use prism_css::{BorderSide, BorderStyle, Color, Edges, TextDecorationStyle};
+use prism_layout::parley::{FontData, GlyphRun as ParleyGlyphRun, PositionedLayoutItem};
 use prism_layout::{
-    BoxFragment, Fragment, Layout, MarkerKind, PageLayout, Rect, TextBrush, TextFragment,
+    BoxFragment, Decoration, Fragment, Layout, MarkerKind, PageLayout, Rect, TextBrush,
+    TextFragment,
 };
 
 /// What to draw for a page, in paint order.
@@ -40,6 +41,14 @@ pub enum DisplayItem {
         right: bool,
     },
     Glyphs(GlyphRun),
+    /// A text decoration line, such as an underline, whose solid form
+    /// fills `rect`. Other styles draw within it, apart from a double
+    /// line's second line and a wavy line's swing, which go beyond.
+    TextDecoration {
+        rect: Rect,
+        color: Color,
+        style: TextDecorationStyle,
+    },
     /// A circle in `rect`, filled, or outlined `stroke` px wide.
     Ellipse {
         rect: Rect,
@@ -142,38 +151,72 @@ impl DisplayList {
         self.push_glyphs(&text.layout, text.origin);
     }
 
+    /// Pushes the glyphs of `layout`, placed at `(x, y)`, with their
+    /// decorations: underlines and overlines below the glyphs, and
+    /// line-throughs over them, as CSS paints them.
     fn push_glyphs(&mut self, layout: &Layout<TextBrush>, (x, y): (f32, f32)) {
         for line in layout.lines() {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
                     continue;
                 };
-                let color = glyph_run.style().brush.color;
-                if color.is_transparent() {
-                    continue;
+                let brush = glyph_run.style().brush;
+                let lines = DecorationLines::of(&glyph_run, (x, y));
+                for (decoration, rect) in [
+                    (brush.decorations.underline, lines.underline),
+                    (brush.decorations.overline, lines.overline),
+                ] {
+                    self.push_decoration(decoration, rect);
                 }
-                let run = glyph_run.run();
-                self.items.push(DisplayItem::Glyphs(GlyphRun {
-                    font: run.font().clone(),
-                    font_size: run.font_size(),
-                    coords: run
-                        .normalized_coords()
-                        .iter()
-                        .map(|c| c.to_bits())
-                        .collect(),
-                    skew: run.synthesis().skew(),
-                    color,
-                    glyphs: glyph_run
-                        .positioned_glyphs()
-                        .map(|g| vello::Glyph {
-                            id: g.id,
-                            x: g.x + x,
-                            y: g.y + y,
-                        })
-                        .collect(),
-                }));
+                let color = brush.color;
+                if !color.is_transparent() {
+                    self.push_run(&glyph_run, color, (x, y));
+                }
+                self.push_decoration(brush.decorations.line_through, lines.line_through);
             }
         }
+    }
+
+    fn push_decoration(&mut self, decoration: Option<Decoration>, rect: Rect) {
+        if let Some(decoration) = decoration
+            && !decoration.color.is_transparent()
+            && rect.width > 0.0
+        {
+            self.items.push(DisplayItem::TextDecoration {
+                rect,
+                color: decoration.color,
+                style: decoration.style,
+            });
+        }
+    }
+
+    /// Pushes one run's glyphs, in `color`, from a layout placed at `(x, y)`.
+    fn push_run(
+        &mut self,
+        glyph_run: &ParleyGlyphRun<TextBrush>,
+        color: Color,
+        (x, y): (f32, f32),
+    ) {
+        let run = glyph_run.run();
+        self.items.push(DisplayItem::Glyphs(GlyphRun {
+            font: run.font().clone(),
+            font_size: run.font_size(),
+            coords: run
+                .normalized_coords()
+                .iter()
+                .map(|c| c.to_bits())
+                .collect(),
+            skew: run.synthesis().skew(),
+            color,
+            glyphs: glyph_run
+                .positioned_glyphs()
+                .map(|g| vello::Glyph {
+                    id: g.id,
+                    x: g.x + x,
+                    y: g.y + y,
+                })
+                .collect(),
+        }));
     }
 
     /// Paints the list into `scene`; `transform` maps page px to the
@@ -209,6 +252,9 @@ impl DisplayList {
                         .normalized_coords(&run.coords)
                         .draw(Fill::NonZero, run.glyphs.iter().copied());
                 }
+                DisplayItem::TextDecoration { rect, color, style } => {
+                    paint_decoration(scene, transform, *rect, *color, *style);
+                }
                 DisplayItem::Ellipse {
                     rect,
                     color,
@@ -240,6 +286,106 @@ impl DisplayList {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Where a glyph run's solid decoration lines go, on the page.
+struct DecorationLines {
+    underline: Rect,
+    overline: Rect,
+    line_through: Rect,
+}
+
+impl DecorationLines {
+    /// The lines for `run`, from its font's metrics, in a layout placed at
+    /// `(x, y)`. Fonts that don't say where lines go get an underline a
+    /// tenth of an em below the baseline and a line-through at a third of
+    /// an em above it, a fourteenth of an em thick.
+    fn of(run: &ParleyGlyphRun<TextBrush>, (x, y): (f32, f32)) -> Self {
+        let metrics = run.run().font_metrics();
+        let em = run.run().font_size();
+        let fallback = em / 14.0;
+        let thickness = |size: f32| if size > 0.0 { size } else { fallback }.max(1.0);
+        let (underline_offset, underline_size) = if metrics.underline_size > 0.0 {
+            (metrics.underline_offset, metrics.underline_size)
+        } else {
+            (-em * 0.1, fallback)
+        };
+        let (through_offset, through_size) = if metrics.strikethrough_size > 0.0 {
+            (metrics.strikethrough_offset, metrics.strikethrough_size)
+        } else {
+            (em / 3.0, fallback)
+        };
+        let baseline = y + run.baseline();
+        let left = x + run.offset();
+        let width = run.advance();
+        // Offsets are to the line's top, upwards from the baseline.
+        let line = |top_above_baseline: f32, size: f32| {
+            Rect::new(left, baseline - top_above_baseline, width, thickness(size))
+        };
+        Self {
+            underline: line(underline_offset, underline_size),
+            overline: line(metrics.ascent, underline_size),
+            line_through: line(through_offset, through_size),
+        }
+    }
+}
+
+/// Draws a text decoration line whose solid form fills `rect`.
+fn paint_decoration(
+    scene: &mut Scene,
+    transform: Affine,
+    rect: Rect,
+    color: Color,
+    style: TextDecorationStyle,
+) {
+    let brush = to_vello(color);
+    let thickness = f64::from(rect.height);
+    let (left, right) = (f64::from(rect.x), f64::from(rect.right()));
+    let middle = f64::from(rect.y) + thickness / 2.0;
+    match style {
+        TextDecorationStyle::Solid => {
+            scene.fill(Fill::NonZero, transform, brush, None, &kurbo_rect(rect));
+        }
+        TextDecorationStyle::Double => {
+            scene.fill(Fill::NonZero, transform, brush, None, &kurbo_rect(rect));
+            let second = rect.translate(0.0, rect.height * 2.0);
+            scene.fill(Fill::NonZero, transform, brush, None, &kurbo_rect(second));
+        }
+        TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => {
+            let dotted = style == TextDecorationStyle::Dotted;
+            let (dash, gap) = if dotted {
+                (0.0, 2.0 * thickness)
+            } else {
+                (3.0 * thickness, 2.0 * thickness)
+            };
+            let stroke = Stroke::new(thickness)
+                .with_caps(if dotted { Cap::Round } else { Cap::Butt })
+                .with_dashes(0.0, [dash.max(0.001), gap]);
+            let line = Line::new(Point::new(left, middle), Point::new(right, middle));
+            scene.stroke(&stroke, transform, brush, None, &line);
+        }
+        TextDecorationStyle::Wavy => {
+            // Half-waves of quadratic curves, swinging a thickness and a
+            // half either side of the line.
+            let half = (thickness * 3.0).max(2.0);
+            let swing = thickness * 1.5;
+            let mut path = BezPath::new();
+            path.move_to(Point::new(left, middle));
+            let mut x = left;
+            let mut up = true;
+            while x < right {
+                let next = (x + half).min(right);
+                let peak = if up { middle - swing } else { middle + swing };
+                path.quad_to(
+                    Point::new((x + next) / 2.0, peak * 2.0 - middle),
+                    Point::new(next, middle),
+                );
+                x = next;
+                up = !up;
+            }
+            scene.stroke(&Stroke::new(thickness), transform, brush, None, &path);
         }
     }
 }

@@ -98,9 +98,14 @@ impl BlockLayout<'_> {
         match &block.contents {
             Contents::Inline(items) => {
                 content_height = 0.0;
-                if let Some(mut text) =
-                    layout_inline(self.layout_cx, self.font_cx, style, items, content_width)
-                {
+                if let Some(mut text) = layout_inline(
+                    self.layout_cx,
+                    self.font_cx,
+                    style,
+                    block.decorations,
+                    items,
+                    content_width,
+                ) {
                     content_height = text.layout.height();
                     text.origin = (content_x, content_y);
                     let mut fragment = Fragment::Text(Box::new(text));

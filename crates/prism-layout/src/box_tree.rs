@@ -9,6 +9,8 @@ use prism_css::{
 };
 use prism_dom::{Document, NodeData, NodeId};
 
+use crate::fragment::TextDecorations;
+
 /// A block-level box.
 pub(crate) struct BlockBox<'a> {
     /// `None` for an anonymous block wrapping inline content.
@@ -17,6 +19,9 @@ pub(crate) struct BlockBox<'a> {
     pub contents: Contents<'a>,
     /// For list items: the marker to draw, already numbered.
     pub marker: Option<Marker>,
+    /// The decorations of this box and the blocks around it, which its
+    /// text is drawn with.
+    pub decorations: TextDecorations,
 }
 
 pub(crate) enum Contents<'a> {
@@ -31,6 +36,8 @@ pub(crate) enum InlineItem<'a> {
     Span {
         node: NodeId,
         style: &'a ComputedStyle,
+        /// The decorations of this element and the boxes around it.
+        decorations: TextDecorations,
         children: Vec<InlineItem<'a>>,
     },
     /// A `<br>`.
@@ -54,7 +61,7 @@ pub(crate) fn build<'a>(document: &'a Document, styles: &'a Styles) -> Option<Bl
         return None;
     }
     let builder = Builder { document, styles };
-    Some(builder.block(root, Cow::Borrowed(style), None))
+    Some(builder.block(root, Cow::Borrowed(style), None, TextDecorations::NONE))
 }
 
 struct Builder<'a> {
@@ -69,12 +76,15 @@ enum Child<'a> {
 }
 
 impl<'a> Builder<'a> {
+    /// The box for `node`, inside blocks decorated with `outer`.
     fn block(
         &self,
         node: NodeId,
         style: Cow<'a, ComputedStyle>,
         marker: Option<Marker>,
+        outer: TextDecorations,
     ) -> BlockBox<'a> {
+        let decorations = outer.with(&style);
         let mut children = Vec::new();
         let mut ordinal = list_start(self.document, node);
         for child in self.document.children(node) {
@@ -91,6 +101,7 @@ impl<'a> Builder<'a> {
                                 child,
                                 Cow::Borrowed(child_style),
                                 None,
+                                decorations,
                             ))));
                         }
                         Display::ListItem => {
@@ -100,6 +111,7 @@ impl<'a> Builder<'a> {
                                 child,
                                 Cow::Borrowed(child_style),
                                 marker,
+                                decorations,
                             ))));
                         }
                         Display::Inline if element.is_html("br") => {
@@ -112,10 +124,15 @@ impl<'a> Builder<'a> {
                                 child,
                                 Cow::Borrowed(child_style),
                                 None,
+                                decorations,
                             ))));
                         }
                         Display::Inline => {
-                            children.push(Child::Inline(self.inline(child, child_style)));
+                            children.push(Child::Inline(self.inline(
+                                child,
+                                child_style,
+                                decorations,
+                            )));
                         }
                     }
                 }
@@ -134,19 +151,25 @@ impl<'a> Builder<'a> {
                     .collect(),
             )
         } else {
-            self.wrap_inline_runs(children, &style)
+            self.wrap_inline_runs(children, &style, decorations)
         };
         BlockBox {
             node: Some(node),
             style,
             contents,
             marker,
+            decorations,
         }
     }
 
     /// Groups runs of inline children into anonymous blocks, dropping runs
     /// that are only collapsible white space.
-    fn wrap_inline_runs(&self, children: Vec<Child<'a>>, parent: &ComputedStyle) -> Contents<'a> {
+    fn wrap_inline_runs(
+        &self,
+        children: Vec<Child<'a>>,
+        parent: &ComputedStyle,
+        decorations: TextDecorations,
+    ) -> Contents<'a> {
         let mut blocks = Vec::new();
         let mut run: Vec<InlineItem<'a>> = Vec::new();
         let flush = |run: &mut Vec<InlineItem<'a>>, blocks: &mut Vec<BlockBox<'a>>| {
@@ -162,6 +185,7 @@ impl<'a> Builder<'a> {
                 style: Cow::Owned(anonymous_style(parent)),
                 contents: Contents::Inline(std::mem::take(run)),
                 marker: None,
+                decorations,
             });
         };
         for child in children {
@@ -177,7 +201,14 @@ impl<'a> Builder<'a> {
         Contents::Blocks(blocks)
     }
 
-    fn inline(&self, node: NodeId, style: &'a ComputedStyle) -> InlineItem<'a> {
+    /// The inline item for `node`, inside boxes decorated with `outer`.
+    fn inline(
+        &self,
+        node: NodeId,
+        style: &'a ComputedStyle,
+        outer: TextDecorations,
+    ) -> InlineItem<'a> {
+        let decorations = outer.with(style);
         let mut children = Vec::new();
         for child in self.document.children(node) {
             match &self.document.node(child).data {
@@ -191,7 +222,7 @@ impl<'a> Builder<'a> {
                         _ if element.is_html("br") => {
                             children.push(InlineItem::LineBreak(child_style))
                         }
-                        _ => children.push(self.inline(child, child_style)),
+                        _ => children.push(self.inline(child, child_style, decorations)),
                     }
                 }
                 _ => {}
@@ -200,6 +231,7 @@ impl<'a> Builder<'a> {
         InlineItem::Span {
             node,
             style,
+            decorations,
             children,
         }
     }
@@ -257,6 +289,7 @@ fn anonymous_style(parent: &ComputedStyle) -> ComputedStyle {
         border: Edges::all(BorderSide::default()),
         width: LengthPercentageAuto::Auto,
         height: LengthPercentageAuto::Auto,
+        text_decoration_line: initial.text_decoration_line,
         ..parent.clone()
     }
 }
