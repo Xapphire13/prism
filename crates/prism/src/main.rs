@@ -1,84 +1,74 @@
 //! The Prism browser.
 //!
-//! `cargo run -p prism -- [page.html] [--snapshot out.png]` opens a local
-//! HTML file, or a built-in welcome page without one. `--snapshot` renders
-//! offscreen to a PNG instead of opening a window.
+//! `cargo run -p prism -- [page.html | file:///…]` opens a local HTML file,
+//! or the built-in welcome page without one.
+//! `--snapshot out.png [--appearance light|dark]` renders the window
+//! offscreen to a PNG instead of opening it.
+
+mod browser;
+mod location;
+mod page;
+mod shell;
 
 use std::path::PathBuf;
 
 use fernui::prelude::*;
-use prism_dom::{Document, NodeId};
 
-const WELCOME: &str = include_str!("../pages/welcome.html");
+use crate::browser::Browser;
+use crate::location::Location;
+use crate::shell::{BUTTON_TOP, Lights};
 
-/// The page's `<title>`, trimmed.
-fn title(document: &Document) -> Option<String> {
-    document
-        .descendants(NodeId::DOCUMENT)
-        .find(|&id| {
-            document
-                .node(id)
-                .as_element()
-                .is_some_and(|e| e.is_html("title"))
-        })
-        .map(|id| document.text_content(id).trim().to_owned())
-        .filter(|title| !title.is_empty())
-}
-
-/// Until there's layout, the page shows its body text with whitespace
-/// collapsed.
-fn body_text(document: &Document) -> String {
-    let text = document
-        .body()
-        .map(|body| document.text_content(body))
-        .unwrap_or_default();
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn browser(document: &Document) -> impl View + use<> {
-    let title = title(document).unwrap_or_else(|| "Untitled".to_owned());
-    let body = body_text(document);
-    vstack((
-        text(title).font(Font::HEADLINE),
-        scroll_view(text(body).padding(16.0).fill_width()).fill(),
-    ))
-    .spacing(8.0)
-    .padding(16.0)
-    .background(ThemeColor::Surface)
-}
+const WIDTH: f64 = 1280.0;
+const HEIGHT: f64 = 800.0;
 
 fn main() {
-    let mut page = None;
+    let mut address = None;
     let mut snapshot = None;
+    let mut appearance = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--snapshot" {
-            snapshot = Some(args.next().expect("--snapshot takes an output path"));
-        } else {
-            page = Some(PathBuf::from(arg));
+        match arg.as_str() {
+            "--snapshot" => {
+                snapshot = Some(args.next().expect("--snapshot takes an output path"));
+            }
+            "--appearance" => {
+                appearance = Some(match args.next().as_deref() {
+                    Some("light") => Appearance::Light,
+                    Some("dark") => Appearance::Dark,
+                    _ => panic!("--appearance takes light or dark"),
+                });
+            }
+            _ => address = Some(arg),
         }
     }
 
-    let html = match &page {
-        Some(path) => std::fs::read_to_string(path).unwrap_or_else(|err| {
-            let path = path.display();
-            eprintln!("prism: couldn't read {path}: {err}");
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let location = match address {
+        Some(address) => Location::parse(&address, &cwd).unwrap_or_else(|err| {
+            eprintln!("prism: {err}");
             std::process::exit(1);
         }),
-        None => WELCOME.to_owned(),
+        None => Location::Welcome,
     };
-    let document = Document::parse_html(&html);
-    let window_title = title(&document).map_or("Prism".to_owned(), |t| format!("{t} — Prism"));
 
     if let Some(out) = snapshot {
-        fernui::Snapshot::new(browser(&document), 800.0, 600.0, 2.0)
+        let browser = signal(Browser::new(location));
+        fernui::Snapshot::new(shell::shell(browser, Lights::Fake), WIDTH, HEIGHT, 2.0)
+            .appearance(appearance.unwrap_or(Appearance::Dark))
             .save_png(&out)
             .expect("snapshot failed");
         return;
     }
 
-    App::new(move || browser(&document))
-        .title(window_title)
-        .size(1024.0, 768.0)
-        .run();
+    let mut app = App::new(move || shell::shell(signal(Browser::new(location)), Lights::System))
+        .title("Prism")
+        .size(WIDTH, HEIGHT)
+        .min_size(640.0, 400.0)
+        .titlebar(Titlebar::Hidden)
+        .window_buttons_at(BUTTON_TOP, BUTTON_TOP)
+        .material(Material::Sidebar);
+    if let Some(appearance) = appearance {
+        app = app.appearance(appearance);
+    }
+    app.run();
 }

@@ -10,7 +10,4 @@ publish.workspace = true
 prism-dom.workspace = true
 prism-paint.workspace = true
 fernui.workspace = true
-
-[dev-dependencies]
-# Icons for the shell mockup example.
 lucide = { package = "fernui-lucide", path = "../../../fernui/crates/fernui-lucide" }
