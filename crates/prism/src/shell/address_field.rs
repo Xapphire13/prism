@@ -1,28 +1,51 @@
-//! The address field: shows the selected tab's location, and goes where
-//! it's edited to on Enter.
+//! The address field: shows the selected tab's location, goes where it's
+//! edited to on Enter, and reverts on Escape.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use fernui::prelude::*;
 use fernui::{
     Constraints, Event, EventCx, Flex, Insets, Key, LayoutCx, Node, PaintCx, Point, Size, Widget,
 };
 
-use crate::browser::Browser;
+use crate::browser::{Browser, TabId};
 use crate::location::Location;
 
+/// The selected tab's address field. Each tab gets a field of its own, so
+/// its [focus handle](crate::browser::Tab::address_focus) focuses it,
+/// including a new tab's before its field is built.
 pub fn address_field(browser: Signal<Browser>) -> impl View {
-    let address = signal(String::new());
-    // Follow the selected tab, discarding unsubmitted edits when it changes.
+    for_each(
+        move || vec![browser.with(Browser::selected)],
+        |id| *id,
+        move |id| tab_address_field(browser, id),
+    )
+    .fill_width()
+}
+
+fn tab_address_field(browser: Signal<Browser>, id: TabId) -> impl View {
+    let location = move || browser.with(|b| b.tab(id).map(|tab| tab.location().to_string()));
+    let focus = browser.with(|b| b.tab(id).map(|tab| tab.address_focus));
+    let address = signal(location().unwrap_or_default());
+    // Follow the tab when it goes somewhere else, e.g. back, discarding
+    // unsubmitted edits.
+    let shown = RefCell::new(location());
     effect(move || {
-        let shown = browser.with(|b| b.selected_tab().location().to_string());
-        address.set(shown);
+        let now = location();
+        if *shown.borrow() != now {
+            if let Some(now) = &now {
+                address.set(now.clone());
+            }
+            *shown.borrow_mut() = now;
+        }
     });
     let error = signal(None::<String>);
-    let reset = move || {
+    let revert = move || {
         error.set(None);
-        address.set(browser.with(|b| b.selected_tab().location().to_string()));
+        if let Some(location) = location() {
+            address.set(location);
+        }
     };
     let submit = move || {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
@@ -32,24 +55,29 @@ pub fn address_field(browser: Signal<Browser>) -> impl View {
                 browser.update(|b| b.navigate(location));
                 // Show it as the tab now does, e.g. a relative path made
                 // absolute.
-                reset();
+                revert();
             }
             Err(message) => error.set(Some(message)),
         }
     };
 
+    let mut input = text_field(address)
+        .font(Font::new(13.0, 400.0))
+        .select_all_on_focus()
+        .on_submit(submit);
+    if let Some(focus) = focus {
+        input = input.focus_handle(focus);
+    }
+
     let field = hstack((
         lucide::file_text()
             .color(ThemeColor::SecondaryText)
             .size(14.0, 14.0),
-        SubmitOnEnter {
-            inner: text_editor(address).font(Font::new(13.0, 400.0)),
-            on_submit: Rc::new(submit),
-            on_cancel: Rc::new(reset),
+        RevertOnEscape {
+            inner: input,
+            on_escape: Box::new(revert),
         }
-        .height(18.0)
-        .fill_width()
-        .clip_rounded(0.0),
+        .fill_width(),
     ))
     .spacing(8.0)
     .padding(Insets::new(12.0, 0.0, 12.0, 0.0))
@@ -59,7 +87,7 @@ pub fn address_field(browser: Signal<Browser>) -> impl View {
     .clip_rounded(8.0);
 
     // Why the last address couldn't be opened, at the field's end until
-    // it's submitted again or Escape resets it.
+    // it's submitted again or Escape reverts it.
     field.overlay(
         Alignment::TRAILING,
         show(
@@ -78,42 +106,36 @@ pub fn address_field(browser: Signal<Browser>) -> impl View {
     )
 }
 
-/// Wraps a text editor so that Enter, while it has focus, submits instead
-/// of starting a new line, and Escape cancels.
-struct SubmitOnEnter<V> {
+/// Calls `on_escape` when Escape is pressed while the field inside has
+/// focus. `text_field` leaves Escape to the app, but has no handler for it.
+struct RevertOnEscape<V> {
     inner: V,
-    on_submit: Rc<dyn Fn()>,
-    on_cancel: Rc<dyn Fn()>,
+    on_escape: Box<dyn Fn()>,
 }
 
-impl<V: View> View for SubmitOnEnter<V> {
+impl<V: View> View for RevertOnEscape<V> {
     fn build(self) -> Box<dyn Widget> {
-        Box::new(SubmitOnEnterWidget {
+        Box::new(RevertOnEscapeWidget {
             inner: self.inner.build(),
-            on_submit: self.on_submit,
-            on_cancel: self.on_cancel,
+            on_escape: self.on_escape,
         })
     }
 }
 
-struct SubmitOnEnterWidget {
+struct RevertOnEscapeWidget {
     inner: Box<dyn Widget>,
-    on_submit: Rc<dyn Fn()>,
-    on_cancel: Rc<dyn Fn()>,
+    on_escape: Box<dyn Fn()>,
 }
 
-impl SubmitOnEnterWidget {
+impl RevertOnEscapeWidget {
     fn focused(&self) -> bool {
-        fn any_focused(node: &Node) -> bool {
-            node.focused || node.children.iter().any(any_focused)
-        }
         self.inner
             .semantics(Point::ZERO)
-            .is_some_and(|node| any_focused(&node))
+            .is_some_and(|node| node.find(&|n| n.focused).is_some())
     }
 }
 
-impl Widget for SubmitOnEnterWidget {
+impl Widget for RevertOnEscapeWidget {
     fn layout(&mut self, cx: &mut LayoutCx, constraints: Constraints) -> Size {
         self.inner.layout(cx, constraints)
     }
@@ -127,21 +149,16 @@ impl Widget for SubmitOnEnterWidget {
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) {
-        match event {
-            Event::KeyDown {
-                key: Key::Enter, ..
-            } if self.focused() => {
-                (self.on_submit)();
-                cx.set_handled();
-            }
-            Event::KeyDown {
-                key: Key::Escape, ..
-            } if self.focused() => {
-                (self.on_cancel)();
-                cx.set_handled();
-            }
-            _ => self.inner.event(cx, event),
+        if let Event::KeyDown {
+            key: Key::Escape, ..
+        } = event
+            && self.focused()
+        {
+            (self.on_escape)();
+            cx.set_handled();
+            return;
         }
+        self.inner.event(cx, event);
     }
 
     fn semantics(&self, origin: Point) -> Option<Node> {

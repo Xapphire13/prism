@@ -8,10 +8,16 @@ use fernui::{
 use crate::browser::Browser;
 use crate::location::Location;
 
-/// ⌘T opens a tab, ⌘W closes it, ⌘R reloads, and ⌘[ and ⌘] go back and
-/// forward.
+/// ⌘T opens a tab with its address field focused, ⌘L focuses the address
+/// field, ⌘W closes the tab, ⌘R reloads, and ⌘[ and ⌘] go back and forward.
 pub fn shortcuts(browser: Signal<Browser>, content: impl View) -> impl View {
     Shortcuts { browser, content }
+}
+
+/// Focuses the selected tab's address field, or a new tab's as soon as its
+/// field is built.
+fn focus_address(browser: Signal<Browser>) {
+    browser.with(|b| b.selected_tab().address_focus).focus();
 }
 
 struct Shortcuts<V> {
@@ -54,18 +60,22 @@ impl Widget for ShortcutsWidget {
             && modifiers.command()
             && !modifiers.shift
         {
-            let action: Option<fn(&mut Browser)> = match key.as_str() {
-                "t" => Some(|b| {
-                    b.open_tab(Location::Welcome);
+            let action: Option<fn(Signal<Browser>)> = match key.as_str() {
+                "t" => Some(|browser| {
+                    browser.update(|b| {
+                        b.open_tab(Location::Welcome);
+                    });
+                    focus_address(browser);
                 }),
-                "w" => Some(|b| b.close_tab(b.selected())),
-                "r" => Some(Browser::reload),
-                "[" => Some(Browser::back),
-                "]" => Some(Browser::forward),
+                "l" => Some(focus_address),
+                "w" => Some(|browser| browser.update(|b| b.close_tab(b.selected()))),
+                "r" => Some(|browser| browser.update(Browser::reload)),
+                "[" => Some(|browser| browser.update(Browser::back)),
+                "]" => Some(|browser| browser.update(Browser::forward)),
                 _ => None,
             };
             if let Some(action) = action {
-                self.browser.update(action);
+                action(self.browser);
                 cx.set_handled();
                 return;
             }

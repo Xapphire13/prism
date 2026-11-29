@@ -60,13 +60,20 @@ fn main() {
         return;
     }
 
-    let mut app = App::new(move || shell::shell(signal(Browser::new(location)), Lights::System))
-        .title("Prism")
-        .size(WIDTH, HEIGHT)
-        .min_size(640.0, 400.0)
-        .titlebar(Titlebar::Hidden)
-        .window_buttons_at(BUTTON_TOP, BUTTON_TOP)
-        .material(Material::Sidebar);
+    let mut app = App::new(move || {
+        let browser = signal(Browser::new(location));
+        // The title follows the selected tab, as it navigates and as tabs
+        // are switched.
+        let window = fernui::current_window();
+        effect(move || window.set_title(browser.with(|b| b.selected_tab().window_title())));
+        shell::shell(browser, Lights::System)
+    })
+    .title("Prism")
+    .size(WIDTH, HEIGHT)
+    .min_size(640.0, 400.0)
+    .titlebar(Titlebar::Hidden)
+    .window_buttons_at(BUTTON_TOP, BUTTON_TOP)
+    .material(Material::Sidebar);
     if let Some(appearance) = appearance {
         app = app.appearance(appearance);
     }

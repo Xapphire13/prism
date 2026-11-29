@@ -2,6 +2,8 @@
 
 use std::rc::Rc;
 
+use fernui::FocusHandle;
+
 use crate::location::Location;
 use crate::page::Page;
 
@@ -47,6 +49,9 @@ impl History {
 #[derive(Clone, Debug)]
 pub struct Tab {
     pub id: TabId,
+    /// Focuses this tab's address field, e.g. for ⌘L, or as soon as a new
+    /// tab's field is built.
+    pub address_focus: FocusHandle,
     history: History,
     page: Rc<Page>,
 }
@@ -56,6 +61,7 @@ impl Tab {
         let page = Rc::new(Page::load(&location));
         Self {
             id,
+            address_focus: FocusHandle::new(),
             history: History::new(location),
             page,
         }
@@ -67,6 +73,15 @@ impl Tab {
 
     pub fn page(&self) -> &Rc<Page> {
         &self.page
+    }
+
+    /// What the window's title shows while this tab is selected: the page's
+    /// title, or the app's name without one.
+    pub fn window_title(&self) -> String {
+        self.page
+            .title
+            .clone()
+            .unwrap_or_else(|| "Prism".to_owned())
     }
 
     /// The page's title, or the location's name without one.
