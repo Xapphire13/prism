@@ -1,0 +1,80 @@
+/* Prism's built-in style sheet, after the rendering section of the HTML
+   standard, limited to what the engine supports. */
+
+/* Hidden elements. */
+[hidden], area, base, basefont, datalist, head, link, meta, noembed,
+noframes, param, rp, script, style, template, title {
+  display: none;
+}
+
+/* Blocks. */
+html, body, address, blockquote, center, dialog, div, figure, figcaption,
+footer, form, header, hr, legend, listing, main, p, plaintext, pre, search,
+xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd,
+dl, dt, menu, ol, ul, fieldset, details, summary, optgroup, table, caption,
+thead, tbody, tfoot, tr, td, th, colgroup, col {
+  display: block;
+}
+
+li { display: list-item; }
+
+/* Page and text blocks. */
+body { margin: 8px; }
+
+p, blockquote, figure, listing, plaintext, pre, xmp, dl, menu, dir, ol, ul {
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+
+blockquote, figure { margin-left: 40px; margin-right: 40px; }
+dd { margin-left: 40px; }
+center { text-align: center; }
+
+address, cite, dfn, em, i, var { font-style: italic; }
+b, strong, th { font-weight: bolder; }
+th { text-align: center; }
+td, th { padding: 1px; }
+
+code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace; }
+pre, listing, plaintext, xmp { white-space: pre; }
+
+small { font-size: smaller; }
+big { font-size: larger; }
+mark { background-color: yellow; color: black; }
+a[href] { color: #0000ee; }
+
+hr {
+  color: gray;
+  border-style: inset;
+  border-width: 1px;
+  margin: 0.5em auto;
+}
+
+fieldset {
+  margin-left: 2px;
+  margin-right: 2px;
+  border: 2px groove #c0c0c0;
+  padding: 0.35em 0.75em 0.625em;
+}
+
+/* Headings. */
+h1, h2, h3, h4, h5, h6 { font-weight: bold; }
+h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em; }
+h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em; }
+h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; }
+h4 { font-size: 1em; margin-top: 1.33em; margin-bottom: 1.33em; }
+h5 { font-size: 0.83em; margin-top: 1.67em; margin-bottom: 1.67em; }
+h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em; }
+
+/* Lists. */
+dir, menu, ol, ul { padding-left: 40px; }
+ol { list-style-type: decimal; }
+dir, menu, ul { list-style-type: disc; }
+
+:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+:is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square; }

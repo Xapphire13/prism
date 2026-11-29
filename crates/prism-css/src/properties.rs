@@ -1,0 +1,505 @@
+//! Supported properties, and parsing declarations (including shorthands)
+//! into longhand values.
+
+use std::sync::Arc;
+
+use cssparser::{Parser, match_ignore_ascii_case};
+
+use crate::color::{SpecifiedColor, parse_color};
+use crate::values::{
+    BorderStyle, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType, Side,
+    SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight, TextAlign,
+    WhiteSpace, border_style_keyword, display_keyword, font_style_keyword, list_style_type_keyword,
+    parse_border_width, parse_font_family, parse_font_size, parse_font_weight, parse_keyword,
+    parse_length, parse_line_height, text_align_keyword, white_space_keyword,
+};
+
+/// A supported longhand property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum LonghandId {
+    Display,
+    Color,
+    BackgroundColor,
+    Margin(Side),
+    Padding(Side),
+    BorderWidth(Side),
+    BorderStyle(Side),
+    BorderColor(Side),
+    Width,
+    Height,
+    FontSize,
+    FontWeight,
+    FontStyle,
+    FontFamily,
+    LineHeight,
+    TextAlign,
+    WhiteSpace,
+    ListStyleType,
+}
+
+fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
+    [f(Side::Top), f(Side::Right), f(Side::Bottom), f(Side::Left)]
+}
+
+impl LonghandId {
+    pub(crate) const COUNT: usize = 33;
+
+    /// Every longhand, in the order they're computed: font-size first since
+    /// em lengths depend on it, then color for `currentcolor`, then border
+    /// styles, which decide whether border widths count.
+    pub(crate) const COMPUTE_ORDER: [Self; Self::COUNT] = {
+        use Side::{Bottom, Left, Right, Top};
+        [
+            Self::FontSize,
+            Self::Color,
+            Self::BorderStyle(Top),
+            Self::BorderStyle(Right),
+            Self::BorderStyle(Bottom),
+            Self::BorderStyle(Left),
+            Self::Display,
+            Self::BackgroundColor,
+            Self::Width,
+            Self::Height,
+            Self::FontWeight,
+            Self::FontStyle,
+            Self::FontFamily,
+            Self::LineHeight,
+            Self::TextAlign,
+            Self::WhiteSpace,
+            Self::ListStyleType,
+            Self::Margin(Top),
+            Self::Margin(Right),
+            Self::Margin(Bottom),
+            Self::Margin(Left),
+            Self::Padding(Top),
+            Self::Padding(Right),
+            Self::Padding(Bottom),
+            Self::Padding(Left),
+            Self::BorderWidth(Top),
+            Self::BorderWidth(Right),
+            Self::BorderWidth(Bottom),
+            Self::BorderWidth(Left),
+            Self::BorderColor(Top),
+            Self::BorderColor(Right),
+            Self::BorderColor(Bottom),
+            Self::BorderColor(Left),
+        ]
+    };
+
+    /// A dense index from 0 to [`Self::COUNT`].
+    pub(crate) fn index(self) -> usize {
+        let side = |side: Side| side as usize;
+        match self {
+            Self::Display => 0,
+            Self::Color => 1,
+            Self::BackgroundColor => 2,
+            Self::Width => 3,
+            Self::Height => 4,
+            Self::FontSize => 5,
+            Self::FontWeight => 6,
+            Self::FontStyle => 7,
+            Self::FontFamily => 8,
+            Self::LineHeight => 9,
+            Self::TextAlign => 10,
+            Self::WhiteSpace => 11,
+            Self::ListStyleType => 12,
+            Self::Margin(s) => 13 + side(s),
+            Self::Padding(s) => 17 + side(s),
+            Self::BorderWidth(s) => 21 + side(s),
+            Self::BorderStyle(s) => 25 + side(s),
+            Self::BorderColor(s) => 29 + side(s),
+        }
+    }
+
+    /// Whether the property inherits by default.
+    pub(crate) fn inherited(self) -> bool {
+        matches!(
+            self,
+            Self::Color
+                | Self::FontSize
+                | Self::FontWeight
+                | Self::FontStyle
+                | Self::FontFamily
+                | Self::LineHeight
+                | Self::TextAlign
+                | Self::WhiteSpace
+                | Self::ListStyleType
+        )
+    }
+}
+
+/// `inherit`, `initial` and friends, which every property accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CssWideKeyword {
+    Inherit,
+    Initial,
+    /// Also used for `revert` and `revert-layer`, since there are no user
+    /// styles or layers to revert to.
+    Unset,
+}
+
+/// A longhand's value as written.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecifiedValue {
+    CssWide(CssWideKeyword),
+    Display(Display),
+    Color(SpecifiedColor),
+    Length(SpecifiedLength),
+    BorderWidth(Length),
+    BorderStyle(BorderStyle),
+    FontSize(SpecifiedFontSize),
+    FontWeight(SpecifiedFontWeight),
+    FontStyle(FontStyle),
+    FontFamily(Arc<[FontFamily]>),
+    LineHeight(SpecifiedLineHeight),
+    TextAlign(TextAlign),
+    WhiteSpace(WhiteSpace),
+    ListStyleType(ListStyleType),
+}
+
+/// One longhand declaration, after shorthand expansion.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Declaration {
+    pub id: LonghandId,
+    pub value: SpecifiedValue,
+    pub important: bool,
+}
+
+type Longhands = Vec<(LonghandId, SpecifiedValue)>;
+
+/// The longhands a property name sets, or `None` if it isn't supported.
+fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
+    use LonghandId as L;
+    let side = |name: &str| match name {
+        "top" => Some(Side::Top),
+        "right" => Some(Side::Right),
+        "bottom" => Some(Side::Bottom),
+        "left" => Some(Side::Left),
+        _ => None,
+    };
+    let one = |id| Some(vec![id]);
+    match name {
+        "display" => one(L::Display),
+        "color" => one(L::Color),
+        "background-color" => one(L::BackgroundColor),
+        "background" => one(L::BackgroundColor),
+        "width" => one(L::Width),
+        "height" => one(L::Height),
+        "font-size" => one(L::FontSize),
+        "font-weight" => one(L::FontWeight),
+        "font-style" => one(L::FontStyle),
+        "font-family" => one(L::FontFamily),
+        "line-height" => one(L::LineHeight),
+        "text-align" => one(L::TextAlign),
+        "white-space" => one(L::WhiteSpace),
+        "list-style-type" | "list-style" => one(L::ListStyleType),
+        "font" => Some(vec![
+            L::FontStyle,
+            L::FontWeight,
+            L::FontSize,
+            L::LineHeight,
+            L::FontFamily,
+        ]),
+        "margin" => Some(sides(L::Margin).to_vec()),
+        "padding" => Some(sides(L::Padding).to_vec()),
+        "border-width" => Some(sides(L::BorderWidth).to_vec()),
+        "border-style" => Some(sides(L::BorderStyle).to_vec()),
+        "border-color" => Some(sides(L::BorderColor).to_vec()),
+        "border" => Some(
+            [
+                sides(L::BorderWidth),
+                sides(L::BorderStyle),
+                sides(L::BorderColor),
+            ]
+            .concat(),
+        ),
+        _ => {
+            if let Some(s) = name.strip_prefix("margin-").and_then(side) {
+                return one(L::Margin(s));
+            }
+            if let Some(s) = name.strip_prefix("padding-").and_then(side) {
+                return one(L::Padding(s));
+            }
+            let rest = name.strip_prefix("border-")?;
+            if let Some(s) = side(rest) {
+                return Some(vec![
+                    L::BorderWidth(s),
+                    L::BorderStyle(s),
+                    L::BorderColor(s),
+                ]);
+            }
+            let (s, part) = rest.split_once('-')?;
+            let s = side(s)?;
+            match part {
+                "width" => one(L::BorderWidth(s)),
+                "style" => one(L::BorderStyle(s)),
+                "color" => one(L::BorderColor(s)),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Parses the value of the property `name` (already lowercase) into
+/// longhands. The value must use all of `input`, which excludes any
+/// `!important`.
+pub(crate) fn parse_property(name: &str, input: &mut Parser) -> Result<Longhands, ()> {
+    use LonghandId as L;
+    let ids = longhands_of(name).ok_or(())?;
+    if let Ok(keyword) = input.try_parse(parse_css_wide_keyword) {
+        return Ok(ids
+            .into_iter()
+            .map(|id| (id, SpecifiedValue::CssWide(keyword)))
+            .collect());
+    }
+    let longhands = match name {
+        "background" => vec![(L::BackgroundColor, parse_background(input)?)],
+        "list-style" => vec![(L::ListStyleType, parse_list_style(input)?)],
+        "font" => parse_font(input)?,
+        "margin" | "padding" | "border-width" | "border-style" | "border-color" => {
+            let longhand = ids[0];
+            let values = parse_four_sides(input, |i| parse_longhand(longhand, i))?;
+            ids.into_iter().zip(values).collect()
+        }
+        "border" => {
+            let side = parse_border_side(input)?;
+            ids.into_iter()
+                .zip(
+                    side.into_iter()
+                        .flat_map(|value| std::iter::repeat_n(value, 4)),
+                )
+                .collect()
+        }
+        _ if ids.len() == 3 => ids.into_iter().zip(parse_border_side(input)?).collect(),
+        _ => vec![(ids[0], parse_longhand(ids[0], input)?)],
+    };
+    input.expect_exhausted().map_err(|_| ())?;
+    Ok(longhands)
+}
+
+fn parse_css_wide_keyword<'i>(
+    input: &mut Parser<'i>,
+) -> Result<CssWideKeyword, cssparser::ParseError<()>> {
+    let keyword = {
+        let name = input.expect_ident()?;
+        match_ignore_ascii_case! { name,
+            "inherit" => CssWideKeyword::Inherit,
+            "initial" => CssWideKeyword::Initial,
+            "unset" | "revert" | "revert-layer" => CssWideKeyword::Unset,
+            _ => return Err(cssparser::ParseError::custom(())),
+        }
+    };
+    input.expect_exhausted()?;
+    Ok(keyword)
+}
+
+/// Parses one value of `id`.
+fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, ()> {
+    use LonghandId as L;
+    Ok(match id {
+        L::Display => SpecifiedValue::Display(parse_keyword(input, display_keyword)?),
+        L::Color | L::BackgroundColor | L::BorderColor(_) => {
+            SpecifiedValue::Color(parse_color(input)?)
+        }
+        L::Margin(_) => length(
+            input,
+            LengthRules {
+                percent: true,
+                auto: true,
+                negative: true,
+            },
+        )?,
+        L::Padding(_) => length(
+            input,
+            LengthRules {
+                percent: true,
+                ..Default::default()
+            },
+        )?,
+        L::Width | L::Height => length(
+            input,
+            LengthRules {
+                percent: true,
+                auto: true,
+                negative: false,
+            },
+        )?,
+        L::BorderWidth(_) => SpecifiedValue::BorderWidth(parse_border_width(input)?),
+        L::BorderStyle(_) => {
+            SpecifiedValue::BorderStyle(parse_keyword(input, border_style_keyword)?)
+        }
+        L::FontSize => SpecifiedValue::FontSize(parse_font_size(input)?),
+        L::FontWeight => SpecifiedValue::FontWeight(parse_font_weight(input)?),
+        L::FontStyle => SpecifiedValue::FontStyle(parse_keyword(input, font_style_keyword)?),
+        L::FontFamily => SpecifiedValue::FontFamily(parse_font_family(input)?.into()),
+        L::LineHeight => SpecifiedValue::LineHeight(parse_line_height(input)?),
+        L::TextAlign => SpecifiedValue::TextAlign(parse_keyword(input, text_align_keyword)?),
+        L::WhiteSpace => SpecifiedValue::WhiteSpace(parse_keyword(input, white_space_keyword)?),
+        L::ListStyleType => {
+            SpecifiedValue::ListStyleType(parse_keyword(input, list_style_type_keyword)?)
+        }
+    })
+}
+
+/// One to four values, expanded to top, right, bottom, left.
+fn parse_four_sides(
+    input: &mut Parser,
+    mut parse: impl FnMut(&mut Parser) -> Result<SpecifiedValue, ()>,
+) -> Result<[SpecifiedValue; 4], ()> {
+    let mut values = vec![parse(input)?];
+    while values.len() < 4 {
+        match input.try_parse(|i| parse(i).map_err(|()| cssparser::ParseError::<()>::custom(()))) {
+            Ok(value) => values.push(value),
+            Err(_) => break,
+        }
+    }
+    let at = |i: usize| values[i].clone();
+    Ok(match values.len() {
+        1 => [at(0), at(0), at(0), at(0)],
+        2 => [at(0), at(1), at(0), at(1)],
+        3 => [at(0), at(1), at(2), at(1)],
+        _ => [at(0), at(1), at(2), at(3)],
+    })
+}
+
+/// `<width> || <style> || <color>` for `border` and `border-<side>`; parts
+/// left out reset to their initial values.
+fn parse_border_side(input: &mut Parser) -> Result<[SpecifiedValue; 3], ()> {
+    let (mut width, mut style, mut color) = (None, None, None);
+    while !input.is_exhausted() {
+        if width.is_none()
+            && let Ok(w) = input.try_parse(|i| {
+                parse_border_width(i).map_err(|()| i.new_error_for_next_token::<()>())
+            })
+        {
+            width = Some(w);
+        } else if style.is_none()
+            && let Ok(s) = input.try_parse(|i| {
+                parse_keyword(i, border_style_keyword)
+                    .map_err(|()| i.new_error_for_next_token::<()>())
+            })
+        {
+            style = Some(s);
+        } else if color.is_none()
+            && let Ok(c) =
+                input.try_parse(|i| parse_color(i).map_err(|()| i.new_error_for_next_token::<()>()))
+        {
+            color = Some(c);
+        } else {
+            return Err(());
+        }
+    }
+    if width.is_none() && style.is_none() && color.is_none() {
+        return Err(());
+    }
+    Ok([
+        SpecifiedValue::BorderWidth(
+            width.unwrap_or(Length::Px(crate::values::MEDIUM_BORDER_WIDTH)),
+        ),
+        SpecifiedValue::BorderStyle(style.unwrap_or(BorderStyle::None)),
+        SpecifiedValue::Color(color.unwrap_or(SpecifiedColor::CurrentColor)),
+    ])
+}
+
+/// The `background` shorthand, of which only the color is supported. Other
+/// layers' parts (images, positions, repeats) are skipped, and the color
+/// resets to transparent if none is given.
+fn parse_background(input: &mut Parser) -> Result<SpecifiedValue, ()> {
+    let mut color = None;
+    while !input.is_exhausted() {
+        if color.is_none()
+            && let Ok(c) =
+                input.try_parse(|i| parse_color(i).map_err(|()| i.new_error_for_next_token::<()>()))
+        {
+            color = Some(c);
+        } else {
+            // A comma means multiple layers; the color may only be in the last
+            // one, so keep scanning.
+            input.next().map_err(|_| ())?;
+        }
+    }
+    Ok(SpecifiedValue::Color(color.unwrap_or(
+        SpecifiedColor::Rgba(crate::Color::TRANSPARENT),
+    )))
+}
+
+/// The `list-style` shorthand, of which only the marker type is supported.
+fn parse_list_style(input: &mut Parser) -> Result<SpecifiedValue, ()> {
+    let mut kind = None;
+    while !input.is_exhausted() {
+        let name = input.expect_ident_cloned().map_err(|_| ())?;
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
+            "inside" | "outside" => {}
+            _ => {
+                let parsed = list_style_type_keyword(&name).ok_or(())?;
+                if kind.replace(parsed).is_some() {
+                    return Err(());
+                }
+            }
+        }
+    }
+    Ok(SpecifiedValue::ListStyleType(kind.unwrap_or_default()))
+}
+
+/// The `font` shorthand: `[<style> || <weight> || small-caps]? <size>
+/// [/ <line-height>]? <family>`.
+fn parse_font(input: &mut Parser) -> Result<Longhands, ()> {
+    use LonghandId as L;
+    let (mut style, mut weight) = (None, None);
+    for _ in 0..3 {
+        if input
+            .try_parse(|i| i.expect_ident_matching("normal"))
+            .is_ok()
+            || input
+                .try_parse(|i| i.expect_ident_matching("small-caps"))
+                .is_ok()
+        {
+            continue;
+        }
+        if style.is_none()
+            && let Ok(s) = input.try_parse(|i| {
+                parse_keyword(i, font_style_keyword)
+                    .map_err(|()| i.new_error_for_next_token::<()>())
+            })
+        {
+            style = Some(s);
+            continue;
+        }
+        if weight.is_none()
+            && let Ok(w) = input.try_parse(|i| {
+                parse_font_weight(i).map_err(|()| i.new_error_for_next_token::<()>())
+            })
+        {
+            weight = Some(w);
+            continue;
+        }
+        break;
+    }
+    let size = parse_font_size(input)?;
+    let line_height = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+        parse_line_height(input)?
+    } else {
+        SpecifiedLineHeight::Normal
+    };
+    let family = parse_font_family(input)?;
+    Ok(vec![
+        (
+            L::FontStyle,
+            SpecifiedValue::FontStyle(style.unwrap_or_default()),
+        ),
+        (
+            L::FontWeight,
+            SpecifiedValue::FontWeight(
+                weight.unwrap_or(SpecifiedFontWeight::Absolute(Default::default())),
+            ),
+        ),
+        (L::FontSize, SpecifiedValue::FontSize(size)),
+        (L::LineHeight, SpecifiedValue::LineHeight(line_height)),
+        (L::FontFamily, SpecifiedValue::FontFamily(family.into())),
+    ])
+}
+
+fn length(input: &mut Parser, rules: LengthRules) -> Result<SpecifiedValue, ()> {
+    parse_length(input, rules).map(SpecifiedValue::Length)
+}

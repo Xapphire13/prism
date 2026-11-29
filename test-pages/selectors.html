@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Selectors and specificity</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .check { padding: 6px 10px; margin: 4px 0; background: #c62828; color: white; }
+
+  /* Simple selectors: each of these must turn its line green. */
+  p { color: #222; }
+  * { border-color: #888; }
+  .by-class { background: #2e7d32; }
+  #by-id { background: #2e7d32; }
+  [data-flag] { background: #2e7d32; }
+  [data-kind="ok"] { background: #2e7d32; }
+  [data-kind="wrong"] { background: #000; }
+
+  /* Combinators. */
+  .tree em { color: #2e7d32; }              /* descendant */
+  .tree > strong { color: #2e7d32; }        /* child */
+  .tree span > strong { color: #c62828; }   /* child of span: must not hit the direct child */
+  .marker + .check { background: #2e7d32; } /* next sibling */
+  .marker ~ .later { background: #2e7d32; } /* subsequent siblings */
+
+  /* Specificity: id beats class beats type, regardless of order. */
+  #spec-id { background: #2e7d32; }
+  .spec { background: #c62828; }
+  div.check.spec-two { background: #2e7d32; }
+  .check.spec-two { background: #c62828; }
+
+  /* Source order: the later rule of equal specificity wins. */
+  .order { background: #c62828; }
+  .order { background: #2e7d32; }
+
+  /* !important beats a more specific rule and beats inline style. */
+  .imp { background: #2e7d32 !important; }
+  #imp-id { background: #c62828; }
+
+  /* Inline style beats any normal rule, including an id. */
+  #inline-id { background: #c62828; }
+</style>
+</head>
+<body>
+<h1>Selectors and specificity</h1>
+<p class="intro">Every bar below should be <b>green</b>. A red bar names the rule that lost;
+a black bar means an attribute value matched when it shouldn't have.</p>
+
+<section id="simple">
+  <h2>Simple selectors</h2>
+  <div class="check by-class" id="t-class">Class selector <code>.by-class</code></div>
+  <div class="check" id="by-id">Id selector <code>#by-id</code></div>
+  <div class="check" data-flag id="t-attr-present">Attribute presence <code>[data-flag]</code></div>
+  <div class="check" data-kind="ok" id="t-attr-equal">Attribute equality <code>[data-kind="ok"]</code></div>
+  <p id="t-type">Type selector: this paragraph's text is dark grey (#222), not red.</p>
+  <p id="t-universal">Universal selector: every element's border colour is #888.</p>
+</section>
+
+<section id="combinators">
+  <h2>Combinators</h2>
+  <div class="tree" id="t-tree">
+    Text in green: <span>a <em id="t-descendant">descendant em</em></span> and a
+    <strong id="t-child">direct child strong</strong>; but this
+    <span><strong id="t-grandchild">nested strong</strong></span> is red because it's the child of a span.
+  </div>
+  <div class="marker" id="t-marker">(marker, unstyled)</div>
+  <div class="check" id="t-next">Next sibling <code>.marker + .check</code></div>
+  <div class="check later" id="t-subsequent">Subsequent sibling <code>.marker ~ .later</code></div>
+</section>
+
+<section id="specificity">
+  <h2>Specificity</h2>
+  <div class="check spec" id="spec-id">Id (1,0,0) beats class (0,1,0) written later</div>
+  <div class="check spec-two" id="t-spec-two">Type + 2 classes (0,2,1) beats 2 classes (0,2,0) written later</div>
+  <div class="check order" id="t-order">Equal specificity: the later rule wins</div>
+</section>
+
+<section id="important-inline">
+  <h2>!important and inline style</h2>
+  <div class="check imp" id="imp-id" style="background: #c62828">!important class beats an id rule and inline style</div>
+  <div class="check" id="inline-id" style="background: #2e7d32">Inline style beats an id rule</div>
+</section>
+</body>
+</html>

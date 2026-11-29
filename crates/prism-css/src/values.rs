@@ -1,0 +1,632 @@
+//! Computed value types, and the specified values they're computed from.
+
+use cssparser::{Parser, Token, match_ignore_ascii_case};
+
+/// One side of a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl Side {
+    /// All sides, in the order CSS shorthands list them.
+    pub const ALL: [Self; 4] = [Self::Top, Self::Right, Self::Bottom, Self::Left];
+}
+
+/// A value for each side of a box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edges<T> {
+    pub top: T,
+    pub right: T,
+    pub bottom: T,
+    pub left: T,
+}
+
+impl<T> Edges<T> {
+    /// The same value on every side.
+    pub const fn all(value: T) -> Self
+    where
+        T: Copy,
+    {
+        Self {
+            top: value,
+            right: value,
+            bottom: value,
+            left: value,
+        }
+    }
+
+    pub fn get(&self, side: Side) -> &T {
+        match side {
+            Side::Top => &self.top,
+            Side::Right => &self.right,
+            Side::Bottom => &self.bottom,
+            Side::Left => &self.left,
+        }
+    }
+
+    pub fn get_mut(&mut self, side: Side) -> &mut T {
+        match side {
+            Side::Top => &mut self.top,
+            Side::Right => &mut self.right,
+            Side::Bottom => &mut self.bottom,
+            Side::Left => &mut self.left,
+        }
+    }
+}
+
+/// A length in px, or a percentage that layout resolves against a basis
+/// (usually the containing block's width).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LengthPercentage {
+    Px(f32),
+    /// A fraction of the basis: `50%` is `Percent(0.5)`.
+    Percent(f32),
+}
+
+impl Default for LengthPercentage {
+    fn default() -> Self {
+        Self::Px(0.0)
+    }
+}
+
+impl LengthPercentage {
+    /// The length in px, given what a percentage is of.
+    pub fn resolve(self, basis: f32) -> f32 {
+        match self {
+            Self::Px(px) => px,
+            Self::Percent(fraction) => fraction * basis,
+        }
+    }
+}
+
+/// A [`LengthPercentage`] that may also be `auto`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LengthPercentageAuto {
+    #[default]
+    Auto,
+    Px(f32),
+    /// A fraction of the basis: `50%` is `Percent(0.5)`.
+    Percent(f32),
+}
+
+impl LengthPercentageAuto {
+    /// The length in px given what a percentage is of, or `None` for `auto`.
+    pub fn resolve(self, basis: f32) -> Option<f32> {
+        match self {
+            Self::Auto => None,
+            Self::Px(px) => Some(px),
+            Self::Percent(fraction) => Some(fraction * basis),
+        }
+    }
+
+    pub fn is_auto(self) -> bool {
+        self == Self::Auto
+    }
+}
+
+/// How an element generates boxes. Values the engine doesn't support yet map
+/// to the nearest of these: `inline-*` to [`Display::Inline`], everything
+/// else to [`Display::Block`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Display {
+    #[default]
+    Inline,
+    Block,
+    /// A block with a list marker.
+    ListItem,
+    /// No box, for the element or its descendants.
+    None,
+}
+
+/// A border's line style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BorderStyle {
+    #[default]
+    None,
+    Hidden,
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+impl BorderStyle {
+    /// Whether the border draws nothing and takes no space.
+    pub fn is_none(self) -> bool {
+        matches!(self, Self::None | Self::Hidden)
+    }
+}
+
+/// One side's border.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BorderSide {
+    /// The width in px; always 0 when the style is `none` or `hidden`.
+    pub width: f32,
+    pub style: BorderStyle,
+    pub color: crate::Color,
+}
+
+/// A font weight from 1 to 1000.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FontWeight(pub u16);
+
+impl FontWeight {
+    pub const NORMAL: Self = Self(400);
+    pub const BOLD: Self = Self(700);
+
+    /// The weight `bolder` gives relative to this one.
+    pub fn bolder(self) -> Self {
+        Self(match self.0 {
+            0..100 => 400,
+            100..350 => 400,
+            350..550 => 700,
+            _ => 900.max(self.0),
+        })
+    }
+
+    /// The weight `lighter` gives relative to this one.
+    pub fn lighter(self) -> Self {
+        Self(match self.0 {
+            0..100 => self.0,
+            100..550 => 100,
+            550..750 => 400,
+            _ => 700,
+        })
+    }
+}
+
+impl Default for FontWeight {
+    fn default() -> Self {
+        Self::NORMAL
+    }
+}
+
+/// Whether text is upright or slanted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FontStyle {
+    #[default]
+    Normal,
+    Italic,
+    Oblique,
+}
+
+/// A generic font family keyword.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GenericFontFamily {
+    Serif,
+    SansSerif,
+    Monospace,
+    Cursive,
+    Fantasy,
+    SystemUi,
+    Emoji,
+    Math,
+}
+
+/// One entry of a `font-family` list.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FontFamily {
+    /// A family name, such as `Helvetica Neue`.
+    Named(String),
+    Generic(GenericFontFamily),
+}
+
+/// The computed `line-height`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LineHeight {
+    /// The font's own line spacing.
+    #[default]
+    Normal,
+    /// A multiple of the element's own font size. Inherited as the number,
+    /// so children scale it to their own size.
+    Number(f32),
+    Px(f32),
+}
+
+impl LineHeight {
+    /// The line height in px for text of `font_size`, or `None` for `normal`,
+    /// which depends on the font's metrics.
+    pub fn resolve(self, font_size: f32) -> Option<f32> {
+        match self {
+            Self::Normal => None,
+            Self::Number(factor) => Some(factor * font_size),
+            Self::Px(px) => Some(px),
+        }
+    }
+}
+
+/// Horizontal alignment of inline content. `start` and `end` compute to
+/// left and right, since only left-to-right text is supported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Right,
+    Center,
+    Justify,
+}
+
+/// How white space and line breaks in text are handled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WhiteSpace {
+    #[default]
+    Normal,
+    Pre,
+    Nowrap,
+    PreWrap,
+    PreLine,
+}
+
+impl WhiteSpace {
+    /// Whether runs of spaces and tabs collapse to one space.
+    pub fn collapses_spaces(self) -> bool {
+        matches!(self, Self::Normal | Self::Nowrap | Self::PreLine)
+    }
+
+    /// Whether line breaks in the source are kept.
+    pub fn preserves_newlines(self) -> bool {
+        matches!(self, Self::Pre | Self::PreWrap | Self::PreLine)
+    }
+
+    /// Whether lines wrap at the container's edge.
+    pub fn wraps(self) -> bool {
+        matches!(self, Self::Normal | Self::PreWrap | Self::PreLine)
+    }
+}
+
+/// The marker a list item shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ListStyleType {
+    None,
+    #[default]
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+}
+
+// Specified values: what a declaration says, before it's computed against
+// the element's font size and its parent's style.
+
+/// A length with its unit, absolute units already converted to px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Length {
+    Px(f32),
+    Em(f32),
+    Rem(f32),
+}
+
+impl Length {
+    pub(crate) fn to_px(self, em: f32, rem: f32) -> f32 {
+        match self {
+            Self::Px(px) => px,
+            Self::Em(n) => n * em,
+            Self::Rem(n) => n * rem,
+        }
+    }
+}
+
+/// A length, percentage or `auto`, as written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SpecifiedLength {
+    Length(Length),
+    /// A fraction: `50%` is `Percent(0.5)`.
+    Percent(f32),
+    Auto,
+}
+
+/// Which forms a length-like value accepts.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LengthRules {
+    pub percent: bool,
+    pub auto: bool,
+    pub negative: bool,
+}
+
+/// Parses a dimension or unitless zero as a [`Length`].
+pub(crate) fn length_from_token(token: &Token) -> Option<Length> {
+    match *token {
+        Token::Number { value: 0.0, .. } => Some(Length::Px(0.0)),
+        Token::Dimension {
+            value, ref unit, ..
+        } => Some(match_ignore_ascii_case! { unit,
+            "px" => Length::Px(value),
+            "em" => Length::Em(value),
+            "rem" => Length::Rem(value),
+            // Without font metrics, ex and ch are approximated as half an em.
+            "ex" | "ch" => Length::Em(value * 0.5),
+            "pt" => Length::Px(value * 96.0 / 72.0),
+            "pc" => Length::Px(value * 16.0),
+            "in" => Length::Px(value * 96.0),
+            "cm" => Length::Px(value * 96.0 / 2.54),
+            "mm" => Length::Px(value * 96.0 / 25.4),
+            "q" => Length::Px(value * 96.0 / 101.6),
+            _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+impl Length {
+    fn is_negative(self) -> bool {
+        match self {
+            Self::Px(n) | Self::Em(n) | Self::Rem(n) => n < 0.0,
+        }
+    }
+}
+
+pub(crate) fn parse_length(input: &mut Parser, rules: LengthRules) -> Result<SpecifiedLength, ()> {
+    let token = input.next().map_err(|_| ())?;
+    let value = match *token {
+        Token::Percentage { unit_value, .. } if rules.percent => {
+            SpecifiedLength::Percent(unit_value)
+        }
+        Token::Ident(ref name) if rules.auto && name.eq_ignore_ascii_case("auto") => {
+            return Ok(SpecifiedLength::Auto);
+        }
+        ref token => SpecifiedLength::Length(length_from_token(token).ok_or(())?),
+    };
+    let negative = match value {
+        SpecifiedLength::Length(length) => length.is_negative(),
+        SpecifiedLength::Percent(fraction) => fraction < 0.0,
+        SpecifiedLength::Auto => false,
+    };
+    if negative && !rules.negative {
+        return Err(());
+    }
+    Ok(value)
+}
+
+/// `font-size` as written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SpecifiedFontSize {
+    /// Em here is relative to the parent's font size.
+    Length(Length),
+    /// A fraction of the parent's font size.
+    Percent(f32),
+    /// An absolute keyword such as `small`, already in px.
+    Keyword(f32),
+    Larger,
+    Smaller,
+}
+
+/// The px size of the `medium` keyword and the initial font size.
+pub(crate) const MEDIUM_FONT_SIZE: f32 = 16.0;
+
+pub(crate) fn parse_font_size(input: &mut Parser) -> Result<SpecifiedFontSize, ()> {
+    if let Ok(name) = input.try_parse(|i| i.expect_ident_cloned()) {
+        return Ok(match_ignore_ascii_case! { &name,
+            "xx-small" => SpecifiedFontSize::Keyword(9.0),
+            "x-small" => SpecifiedFontSize::Keyword(10.0),
+            "small" => SpecifiedFontSize::Keyword(13.0),
+            "medium" => SpecifiedFontSize::Keyword(MEDIUM_FONT_SIZE),
+            "large" => SpecifiedFontSize::Keyword(18.0),
+            "x-large" => SpecifiedFontSize::Keyword(24.0),
+            "xx-large" => SpecifiedFontSize::Keyword(32.0),
+            "xxx-large" => SpecifiedFontSize::Keyword(48.0),
+            "larger" => SpecifiedFontSize::Larger,
+            "smaller" => SpecifiedFontSize::Smaller,
+            _ => return Err(()),
+        });
+    }
+    let rules = LengthRules {
+        percent: true,
+        ..Default::default()
+    };
+    match parse_length(input, rules)? {
+        SpecifiedLength::Length(length) => Ok(SpecifiedFontSize::Length(length)),
+        SpecifiedLength::Percent(fraction) => Ok(SpecifiedFontSize::Percent(fraction)),
+        SpecifiedLength::Auto => Err(()),
+    }
+}
+
+/// `font-weight` as written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SpecifiedFontWeight {
+    Absolute(FontWeight),
+    Bolder,
+    Lighter,
+}
+
+pub(crate) fn parse_font_weight(input: &mut Parser) -> Result<SpecifiedFontWeight, ()> {
+    match *input.next().map_err(|_| ())? {
+        Token::Ident(ref name) => Ok(match_ignore_ascii_case! { name,
+            "normal" => SpecifiedFontWeight::Absolute(FontWeight::NORMAL),
+            "bold" => SpecifiedFontWeight::Absolute(FontWeight::BOLD),
+            "bolder" => SpecifiedFontWeight::Bolder,
+            "lighter" => SpecifiedFontWeight::Lighter,
+            _ => return Err(()),
+        }),
+        Token::Number { value, .. } if (1.0..=1000.0).contains(&value) => Ok(
+            SpecifiedFontWeight::Absolute(FontWeight(value.round() as u16)),
+        ),
+        _ => Err(()),
+    }
+}
+
+/// `line-height` as written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SpecifiedLineHeight {
+    Normal,
+    Number(f32),
+    Length(Length),
+    /// A fraction of the element's own font size.
+    Percent(f32),
+}
+
+pub(crate) fn parse_line_height(input: &mut Parser) -> Result<SpecifiedLineHeight, ()> {
+    if input
+        .try_parse(|i| i.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(SpecifiedLineHeight::Normal);
+    }
+    if let Ok(number) = input.try_parse(|i| i.expect_number()) {
+        return if number >= 0.0 {
+            Ok(SpecifiedLineHeight::Number(number))
+        } else {
+            Err(())
+        };
+    }
+    let rules = LengthRules {
+        percent: true,
+        ..Default::default()
+    };
+    match parse_length(input, rules)? {
+        SpecifiedLength::Length(length) => Ok(SpecifiedLineHeight::Length(length)),
+        SpecifiedLength::Percent(fraction) => Ok(SpecifiedLineHeight::Percent(fraction)),
+        SpecifiedLength::Auto => Err(()),
+    }
+}
+
+/// A `font-family` list. Unquoted names are runs of identifiers joined by
+/// single spaces.
+pub(crate) fn parse_font_family(input: &mut Parser) -> Result<Vec<FontFamily>, ()> {
+    input
+        .parse_comma_separated(|input| {
+            if let Ok(name) = input.try_parse(|i| i.expect_string_cloned()) {
+                return Ok(FontFamily::Named(name.to_string()));
+            }
+            let first = input.expect_ident_cloned()?;
+            let mut words = vec![first.to_string()];
+            while let Ok(word) = input.try_parse(|i| i.expect_ident_cloned()) {
+                words.push(word.to_string());
+            }
+            if words.len() == 1 {
+                let generic = match_ignore_ascii_case! { &words[0],
+                    "serif" => Some(GenericFontFamily::Serif),
+                    "sans-serif" => Some(GenericFontFamily::SansSerif),
+                    "monospace" => Some(GenericFontFamily::Monospace),
+                    "cursive" => Some(GenericFontFamily::Cursive),
+                    "fantasy" => Some(GenericFontFamily::Fantasy),
+                    "system-ui" => Some(GenericFontFamily::SystemUi),
+                    "emoji" => Some(GenericFontFamily::Emoji),
+                    "math" => Some(GenericFontFamily::Math),
+                    _ => None,
+                };
+                if let Some(generic) = generic {
+                    return Ok(FontFamily::Generic(generic));
+                }
+            }
+            Ok(FontFamily::Named(words.join(" ")))
+        })
+        .map_err(|_: cssparser::ParseError<()>| ())
+}
+
+/// Parses one identifier and maps it with `f`.
+pub(crate) fn parse_keyword<T>(
+    input: &mut Parser,
+    f: impl FnOnce(&str) -> Option<T>,
+) -> Result<T, ()> {
+    let name = input.expect_ident().map_err(|_| ())?;
+    f(&name.to_ascii_lowercase()).ok_or(())
+}
+
+pub(crate) fn display_keyword(name: &str) -> Option<Display> {
+    Some(match name {
+        "none" => Display::None,
+        "block" | "flow-root" | "flex" | "grid" | "table" | "table-row-group"
+        | "table-header-group" | "table-footer-group" | "table-row" | "table-cell"
+        | "table-column-group" | "table-column" | "table-caption" | "ruby" | "contents" => {
+            Display::Block
+        }
+        "list-item" => Display::ListItem,
+        "inline" | "inline-block" | "inline-flex" | "inline-grid" | "inline-table"
+        | "ruby-text" => Display::Inline,
+        _ => return None,
+    })
+}
+
+pub(crate) fn border_style_keyword(name: &str) -> Option<BorderStyle> {
+    Some(match name {
+        "none" => BorderStyle::None,
+        "hidden" => BorderStyle::Hidden,
+        "solid" => BorderStyle::Solid,
+        "dashed" => BorderStyle::Dashed,
+        "dotted" => BorderStyle::Dotted,
+        "double" => BorderStyle::Double,
+        "groove" => BorderStyle::Groove,
+        "ridge" => BorderStyle::Ridge,
+        "inset" => BorderStyle::Inset,
+        "outset" => BorderStyle::Outset,
+        _ => return None,
+    })
+}
+
+/// `thin`, `medium`, `thick` or a non-negative length.
+pub(crate) fn parse_border_width(input: &mut Parser) -> Result<Length, ()> {
+    if let Ok(width) = input.try_parse(|i| {
+        parse_keyword(i, |name| match name {
+            "thin" => Some(1.0),
+            "medium" => Some(MEDIUM_BORDER_WIDTH),
+            "thick" => Some(5.0),
+            _ => None,
+        })
+    }) {
+        return Ok(Length::Px(width));
+    }
+    match parse_length(input, LengthRules::default())? {
+        SpecifiedLength::Length(length) => Ok(length),
+        _ => Err(()),
+    }
+}
+
+/// The initial border width, which only shows once a style is set.
+pub(crate) const MEDIUM_BORDER_WIDTH: f32 = 3.0;
+
+pub(crate) fn font_style_keyword(name: &str) -> Option<FontStyle> {
+    Some(match name {
+        "normal" => FontStyle::Normal,
+        "italic" => FontStyle::Italic,
+        "oblique" => FontStyle::Oblique,
+        _ => return None,
+    })
+}
+
+pub(crate) fn text_align_keyword(name: &str) -> Option<TextAlign> {
+    Some(match name {
+        "left" | "start" => TextAlign::Left,
+        "right" | "end" => TextAlign::Right,
+        "center" => TextAlign::Center,
+        "justify" => TextAlign::Justify,
+        _ => return None,
+    })
+}
+
+pub(crate) fn white_space_keyword(name: &str) -> Option<WhiteSpace> {
+    Some(match name {
+        "normal" => WhiteSpace::Normal,
+        "pre" => WhiteSpace::Pre,
+        "nowrap" => WhiteSpace::Nowrap,
+        "pre-wrap" | "break-spaces" => WhiteSpace::PreWrap,
+        "pre-line" => WhiteSpace::PreLine,
+        _ => return None,
+    })
+}
+
+pub(crate) fn list_style_type_keyword(name: &str) -> Option<ListStyleType> {
+    Some(match name {
+        "none" => ListStyleType::None,
+        "disc" => ListStyleType::Disc,
+        "circle" => ListStyleType::Circle,
+        "square" => ListStyleType::Square,
+        "decimal" => ListStyleType::Decimal,
+        "lower-alpha" | "lower-latin" => ListStyleType::LowerAlpha,
+        "upper-alpha" | "upper-latin" => ListStyleType::UpperAlpha,
+        "lower-roman" => ListStyleType::LowerRoman,
+        "upper-roman" => ListStyleType::UpperRoman,
+        _ => return None,
+    })
+}

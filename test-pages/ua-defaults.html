@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>User-agent defaults</title>
+<style>
+  /* Deliberately almost empty: this page shows the built-in stylesheet.
+     If anything inside this style element shows up as text, head contents aren't hidden. */
+</style>
+<script>
+  document.write("If you can read this, script contents are being rendered.");
+</script>
+</head>
+<body id="body">
+<h1 id="h1">Heading 1 — 32px bold, 21.44px margins</h1>
+<h2 id="h2">Heading 2 — 24px bold</h2>
+<h3 id="h3">Heading 3 — 18.72px bold</h3>
+<h4 id="h4">Heading 4 — 16px bold</h4>
+<h5 id="h5">Heading 5 — 13.28px bold</h5>
+<h6 id="h6">Heading 6 — 10.72px bold</h6>
+
+<p id="p">A paragraph has 16px margins above and below and no indent. The body has an 8px margin on
+every side and black serif text at 16px.</p>
+<p>Inline styles: <b id="b">b is bold</b>, <strong id="strong">strong is bold</strong>,
+<i id="i">i is italic</i>, <em id="em">em is italic</em>, and <code id="code">code is monospace</code>.
+<a href="#" id="a">Links</a> are blue and underlined (underline deferred).</p>
+
+<pre id="pre">pre is monospace and keeps
+    its    spacing
+and line breaks.</pre>
+
+<ul id="ul">
+  <li id="li">Unordered list items have discs</li>
+  <li>and are indented 40px</li>
+  <li>
+    <ul id="nested-ul">
+      <li>Nested lists use circles</li>
+    </ul>
+  </li>
+</ul>
+<ol id="ol">
+  <li>Ordered lists</li>
+  <li>are numbered</li>
+</ol>
+
+<blockquote id="blockquote">A blockquote is indented 40px on both sides.</blockquote>
+<div id="hidden-check">Below this line there should be nothing: a hidden element, a display:none template and a script.</div>
+<div hidden id="hidden">The hidden attribute hides this.</div>
+<script>var nothing = "script in body is hidden too";</script>
+</body>
+</html>

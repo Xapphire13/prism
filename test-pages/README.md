@@ -1,0 +1,23 @@
+# Test pages
+
+Reference content for the first rendering milestone: local HTML with a small CSS subset.
+Every page is self-contained (inline `<style>` only) and says in its own text what correct
+rendering looks like, so it can be judged by eye.
+
+```sh
+cargo run -p prism -- test-pages/kitchen-sink.html
+```
+
+| Page | Exercises |
+| --- | --- |
+| `selectors.html` | Selector kinds, combinators, specificity, source order, `!important`, inline style. Every bar should be green. |
+| `inheritance.html` | Inherited vs non-inherited properties, `inherit`, `initial`. |
+| `box-model.html` | Margins, padding, per-side borders and shorthands, px/% sizes, nesting. |
+| `typography.html` | Font-size units and keywords, em compounding, weight, style, families, line-height, alignment, white-space. |
+| `colors.html` | Named, hex (3/4/6/8), `rgb()`/`rgba()`, `transparent`, `currentcolor`. |
+| `ua-defaults.html` | The built-in stylesheet: headings, paragraphs, lists, inline formatting, `pre`, hidden elements. |
+| `robustness.html` | Malformed CSS that must not break neighbouring rules. Every bar should be green. |
+| `kitchen-sink.html` | A realistic article combining all of the above. |
+
+Tests in `crates/prism-css/tests` load these files and assert computed styles on elements by id,
+so keep those ids stable when editing.

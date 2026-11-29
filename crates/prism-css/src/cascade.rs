@@ -1,0 +1,366 @@
+//! Collecting style sources, the cascade, inheritance and computing values.
+
+use std::collections::HashMap;
+use std::ops::Index;
+use std::sync::LazyLock;
+
+use prism_dom::{Document, NodeData, NodeId};
+
+use crate::properties::{CssWideKeyword, Declaration, LonghandId, SpecifiedValue};
+use crate::selector::Matcher;
+use crate::style::ComputedStyle;
+use crate::stylesheet::{Stylesheet, parse_declarations};
+use crate::values::{
+    Length, LengthPercentage, LengthPercentageAuto, LineHeight, MEDIUM_BORDER_WIDTH,
+    SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight,
+};
+
+static USER_AGENT: LazyLock<Stylesheet> =
+    LazyLock::new(|| Stylesheet::parse(include_str!("user_agent.css")));
+
+/// The built-in user-agent style sheet, which gives HTML elements their
+/// default display, margins and fonts.
+pub fn user_agent_stylesheet() -> &'static Stylesheet {
+    &USER_AGENT
+}
+
+/// The computed style of every element in a document.
+#[derive(Debug, Default)]
+pub struct Styles {
+    styles: Vec<ComputedStyle>,
+    /// Elements and text nodes to indexes in `styles`; a text node shares its
+    /// parent element's entry.
+    nodes: HashMap<NodeId, usize>,
+}
+
+impl Styles {
+    /// The style of an element, or of a text node's parent element. `None`
+    /// for other nodes, and for text directly under the document.
+    pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.nodes.get(&id).map(|&index| &self.styles[index])
+    }
+}
+
+impl Index<NodeId> for Styles {
+    type Output = ComputedStyle;
+
+    /// Like [`Styles::get`], but panics for nodes without a style.
+    fn index(&self, id: NodeId) -> &ComputedStyle {
+        self.get(id)
+            .unwrap_or_else(|| panic!("{id:?} has no computed style"))
+    }
+}
+
+/// Where a declaration came from, in increasing precedence for normal
+/// declarations.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    UserAgent,
+    Author,
+}
+
+/// Orders declarations by precedence: origin and importance, then
+/// specificity. Equal keys keep source order, since sorting is stable.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Precedence {
+    rank: u8,
+    specificity: u32,
+}
+
+impl Precedence {
+    fn new(origin: Origin, important: bool, specificity: u32) -> Self {
+        // Important declarations reverse the order of origins.
+        let rank = match (important, origin) {
+            (false, Origin::UserAgent) => 0,
+            (false, Origin::Author) => 1,
+            (true, Origin::Author) => 2,
+            (true, Origin::UserAgent) => 3,
+        };
+        Self { rank, specificity }
+    }
+}
+
+/// A `style` attribute beats every selector of the same origin and
+/// importance.
+const INLINE_SPECIFICITY: u32 = u32::MAX;
+
+/// Computes the style of every element in `document`, from the user-agent
+/// style sheet, its `<style>` elements and its `style` attributes.
+/// `<link>`ed style sheets aren't loaded.
+pub fn compute_styles(document: &Document) -> Styles {
+    let author: Vec<Stylesheet> = document
+        .descendants(NodeId::DOCUMENT)
+        .filter(|&id| is_css_style_element(document, id))
+        .map(|id| Stylesheet::parse(&document.text_content(id)))
+        .collect();
+    let sheets: Vec<(Origin, &Stylesheet)> = std::iter::once((Origin::UserAgent, &*USER_AGENT))
+        .chain(author.iter().map(|sheet| (Origin::Author, sheet)))
+        .collect();
+
+    let mut matcher = Matcher::new(document);
+    let mut styles = Styles::default();
+    let mut root_font_size = ComputedStyle::initial().font_size;
+
+    // Tree order visits parents before their children.
+    for id in document.descendants(NodeId::DOCUMENT) {
+        let node = document.node(id);
+        let parent_index = node
+            .parent()
+            .and_then(|parent| styles.nodes.get(&parent).copied());
+        match &node.data {
+            NodeData::Element(element) => {
+                let inline = element.attr("style").map(parse_declarations);
+                let declarations = cascade(&mut matcher, &sheets, id, inline.as_deref());
+                let parent = parent_index.map_or(ComputedStyle::initial(), |i| &styles.styles[i]);
+                let is_root = node.parent() == Some(NodeId::DOCUMENT);
+                let style = compute(&declarations, parent, root_font_size, is_root);
+                if is_root {
+                    root_font_size = style.font_size;
+                }
+                styles.nodes.insert(id, styles.styles.len());
+                styles.styles.push(style);
+            }
+            NodeData::Text(_) => {
+                if let Some(index) = parent_index {
+                    styles.nodes.insert(id, index);
+                }
+            }
+            _ => {}
+        }
+    }
+    styles
+}
+
+/// Whether `id` is a `<style>` element holding CSS.
+fn is_css_style_element(document: &Document, id: NodeId) -> bool {
+    document.node(id).as_element().is_some_and(|element| {
+        element.is_html("style")
+            && element
+                .attr("type")
+                .is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
+    })
+}
+
+/// The winning declaration for each longhand, indexed by
+/// [`LonghandId::index`].
+type Winners<'a> = [Option<&'a SpecifiedValue>; LonghandId::COUNT];
+
+/// Finds the declaration that wins for each longhand on the element `id`.
+fn cascade<'a>(
+    matcher: &mut Matcher,
+    sheets: &[(Origin, &'a Stylesheet)],
+    id: NodeId,
+    inline: Option<&'a [Declaration]>,
+) -> Winners<'a> {
+    let mut matched: Vec<(Precedence, &Declaration)> = Vec::new();
+    for &(origin, sheet) in sheets {
+        for rule in &sheet.rules {
+            let Some(specificity) = matcher.matches(&rule.selectors, id) else {
+                continue;
+            };
+            matched.extend(rule.declarations.iter().map(|declaration| {
+                let precedence = Precedence::new(origin, declaration.important, specificity);
+                (precedence, declaration)
+            }));
+        }
+    }
+    matched.extend(inline.into_iter().flatten().map(|declaration| {
+        let precedence = Precedence::new(Origin::Author, declaration.important, INLINE_SPECIFICITY);
+        (precedence, declaration)
+    }));
+    matched.sort_by_key(|&(precedence, _)| precedence);
+
+    let mut winners: Winners<'a> = [None; LonghandId::COUNT];
+    for (_, declaration) in matched {
+        winners[declaration.id.index()] = Some(&declaration.value);
+    }
+    winners
+}
+
+/// Computes an element's style from its winning declarations and its
+/// parent's style.
+fn compute(
+    winners: &Winners,
+    parent: &ComputedStyle,
+    root_font_size: f32,
+    is_root: bool,
+) -> ComputedStyle {
+    let mut style = parent.clone();
+    let context = Context {
+        parent,
+        // While computing the root itself, rem refers to the initial size.
+        root_font_size: if is_root {
+            ComputedStyle::initial().font_size
+        } else {
+            root_font_size
+        },
+    };
+    for id in LonghandId::COMPUTE_ORDER {
+        match winners[id.index()] {
+            Some(SpecifiedValue::CssWide(CssWideKeyword::Inherit)) => {
+                copy_property(&mut style, parent, id);
+            }
+            Some(SpecifiedValue::CssWide(CssWideKeyword::Initial)) => set_initial(&mut style, id),
+            Some(SpecifiedValue::CssWide(CssWideKeyword::Unset)) | None => {
+                if id.inherited() {
+                    copy_property(&mut style, parent, id);
+                } else {
+                    set_initial(&mut style, id);
+                }
+            }
+            Some(value) => context.apply(&mut style, id, value),
+        }
+    }
+    // A border with no style takes no space.
+    for side in crate::Side::ALL {
+        let border = style.border.get_mut(side);
+        if border.style.is_none() {
+            border.width = 0.0;
+        }
+    }
+    style
+}
+
+struct Context<'a> {
+    parent: &'a ComputedStyle,
+    root_font_size: f32,
+}
+
+impl Context<'_> {
+    fn length(&self, style: &ComputedStyle, length: Length) -> f32 {
+        length.to_px(style.font_size, self.root_font_size)
+    }
+
+    /// Computes `value` for `id` into `style`. Font size and color are
+    /// already computed, so em and `currentcolor` resolve against them.
+    fn apply(&self, style: &mut ComputedStyle, id: LonghandId, value: &SpecifiedValue) {
+        use LonghandId as L;
+        match (id, value) {
+            (L::Display, SpecifiedValue::Display(display)) => style.display = *display,
+            (L::Color, SpecifiedValue::Color(color)) => {
+                // `color: currentcolor` means the inherited color.
+                style.color = color.resolve(self.parent.color);
+            }
+            (L::BackgroundColor, SpecifiedValue::Color(color)) => {
+                style.background_color = color.resolve(style.color);
+            }
+            (L::BorderColor(side), SpecifiedValue::Color(color)) => {
+                style.border.get_mut(side).color = color.resolve(style.color);
+            }
+            (L::BorderStyle(side), SpecifiedValue::BorderStyle(border_style)) => {
+                style.border.get_mut(side).style = *border_style;
+            }
+            (L::BorderWidth(side), SpecifiedValue::BorderWidth(width)) => {
+                style.border.get_mut(side).width = self.length(style, *width).max(0.0);
+            }
+            (L::Margin(side), SpecifiedValue::Length(length)) => {
+                *style.margin.get_mut(side) = self.length_percentage_auto(style, *length);
+            }
+            (L::Padding(side), SpecifiedValue::Length(length)) => {
+                *style.padding.get_mut(side) = match self.length_percentage_auto(style, *length) {
+                    LengthPercentageAuto::Px(px) => LengthPercentage::Px(px),
+                    LengthPercentageAuto::Percent(fraction) => LengthPercentage::Percent(fraction),
+                    LengthPercentageAuto::Auto => LengthPercentage::Px(0.0),
+                };
+            }
+            (L::Width, SpecifiedValue::Length(length)) => {
+                style.width = self.length_percentage_auto(style, *length);
+            }
+            (L::Height, SpecifiedValue::Length(length)) => {
+                style.height = self.length_percentage_auto(style, *length);
+            }
+            (L::FontSize, SpecifiedValue::FontSize(size)) => {
+                let parent = self.parent.font_size;
+                style.font_size = match *size {
+                    // Em in font-size is relative to the parent's size.
+                    SpecifiedFontSize::Length(length) => length.to_px(parent, self.root_font_size),
+                    SpecifiedFontSize::Percent(fraction) => fraction * parent,
+                    SpecifiedFontSize::Keyword(px) => px,
+                    SpecifiedFontSize::Larger => parent * 1.2,
+                    SpecifiedFontSize::Smaller => parent / 1.2,
+                }
+                .max(0.0);
+            }
+            (L::FontWeight, SpecifiedValue::FontWeight(weight)) => {
+                style.font_weight = match *weight {
+                    SpecifiedFontWeight::Absolute(weight) => weight,
+                    SpecifiedFontWeight::Bolder => self.parent.font_weight.bolder(),
+                    SpecifiedFontWeight::Lighter => self.parent.font_weight.lighter(),
+                };
+            }
+            (L::FontStyle, SpecifiedValue::FontStyle(font_style)) => style.font_style = *font_style,
+            (L::FontFamily, SpecifiedValue::FontFamily(family)) => {
+                style.font_family = family.clone();
+            }
+            (L::LineHeight, SpecifiedValue::LineHeight(line_height)) => {
+                style.line_height = match *line_height {
+                    SpecifiedLineHeight::Normal => LineHeight::Normal,
+                    SpecifiedLineHeight::Number(factor) => LineHeight::Number(factor),
+                    SpecifiedLineHeight::Length(length) => {
+                        LineHeight::Px(self.length(style, length))
+                    }
+                    SpecifiedLineHeight::Percent(fraction) => {
+                        LineHeight::Px(fraction * style.font_size)
+                    }
+                };
+            }
+            (L::TextAlign, SpecifiedValue::TextAlign(align)) => style.text_align = *align,
+            (L::WhiteSpace, SpecifiedValue::WhiteSpace(white_space)) => {
+                style.white_space = *white_space;
+            }
+            (L::ListStyleType, SpecifiedValue::ListStyleType(kind)) => {
+                style.list_style_type = *kind;
+            }
+            (id, value) => unreachable!("{value:?} isn't a value of {id:?}"),
+        }
+    }
+
+    fn length_percentage_auto(
+        &self,
+        style: &ComputedStyle,
+        length: SpecifiedLength,
+    ) -> LengthPercentageAuto {
+        match length {
+            SpecifiedLength::Length(length) => LengthPercentageAuto::Px(self.length(style, length)),
+            SpecifiedLength::Percent(fraction) => LengthPercentageAuto::Percent(fraction),
+            SpecifiedLength::Auto => LengthPercentageAuto::Auto,
+        }
+    }
+}
+
+/// Sets `id` on `style` to its initial value.
+fn set_initial(style: &mut ComputedStyle, id: LonghandId) {
+    match id {
+        // The initial style stores 0, since its border style is none, but the
+        // initial value proper is medium, which shows once a style is set.
+        LonghandId::BorderWidth(side) => style.border.get_mut(side).width = MEDIUM_BORDER_WIDTH,
+        // The initial border color is currentcolor.
+        LonghandId::BorderColor(side) => style.border.get_mut(side).color = style.color,
+        _ => copy_property(style, ComputedStyle::initial(), id),
+    }
+}
+
+/// Copies the value of `id` from `source` to `style`.
+fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, id: LonghandId) {
+    use LonghandId as L;
+    match id {
+        L::Display => style.display = source.display,
+        L::Color => style.color = source.color,
+        L::BackgroundColor => style.background_color = source.background_color,
+        L::Margin(side) => *style.margin.get_mut(side) = *source.margin.get(side),
+        L::Padding(side) => *style.padding.get_mut(side) = *source.padding.get(side),
+        L::BorderWidth(side) => style.border.get_mut(side).width = source.border.get(side).width,
+        L::BorderStyle(side) => style.border.get_mut(side).style = source.border.get(side).style,
+        L::BorderColor(side) => style.border.get_mut(side).color = source.border.get(side).color,
+        L::Width => style.width = source.width,
+        L::Height => style.height = source.height,
+        L::FontSize => style.font_size = source.font_size,
+        L::FontWeight => style.font_weight = source.font_weight,
+        L::FontStyle => style.font_style = source.font_style,
+        L::FontFamily => style.font_family = source.font_family.clone(),
+        L::LineHeight => style.line_height = source.line_height,
+        L::TextAlign => style.text_align = source.text_align,
+        L::WhiteSpace => style.white_space = source.white_space,
+        L::ListStyleType => style.list_style_type = source.list_style_type,
+    }
+}

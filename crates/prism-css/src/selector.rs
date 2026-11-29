@@ -1,0 +1,355 @@
+//! Selector parsing and matching through the `selectors` crate, over a
+//! [`Document`].
+
+use std::borrow::Borrow;
+use std::fmt;
+
+use cssparser::{ToCss, serialize_identifier};
+use precomputed_hash::PrecomputedHash;
+use prism_dom::{Document, NodeData, NodeId, ns};
+use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
+use selectors::bloom::BloomFilter;
+use selectors::context::{
+    MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, QuirksMode,
+    SelectorCaches,
+};
+use selectors::matching::ElementSelectorFlags;
+use selectors::parser::{Selector, SelectorParseErrorKind};
+use selectors::{OpaqueElement, SelectorList};
+
+/// The `selectors` crate's view of our types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Impl;
+
+/// A string for identifiers, names and attribute values in selectors.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct CssString(String);
+
+impl From<&str> for CssString {
+    fn from(s: &str) -> Self {
+        Self(s.to_owned())
+    }
+}
+
+impl AsRef<str> for CssString {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for CssString {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl ToCss for CssString {
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        serialize_identifier(&self.0, dest)
+    }
+}
+
+impl PrecomputedHash for CssString {
+    fn precomputed_hash(&self) -> u32 {
+        // FNV-1a, used only by the ancestor bloom filter.
+        self.0.bytes().fold(0x811c_9dc5, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        })
+    }
+}
+
+/// Pseudo-classes other than the tree-structural ones `selectors` handles
+/// itself. None are supported yet, so a selector using one fails to parse
+/// and its rule is dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PseudoClass {}
+
+impl ToCss for PseudoClass {
+    fn to_css<W: fmt::Write>(&self, _dest: &mut W) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl selectors::parser::NonTSPseudoClass for PseudoClass {
+    fn is_active_or_hover(&self) -> bool {
+        match *self {}
+    }
+
+    fn is_user_action_state(&self) -> bool {
+        match *self {}
+    }
+}
+
+/// Pseudo-elements, none of which are supported yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PseudoElement {}
+
+impl ToCss for PseudoElement {
+    fn to_css<W: fmt::Write>(&self, _dest: &mut W) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl selectors::parser::PseudoElement for PseudoElement {}
+
+impl selectors::SelectorImpl for Impl {
+    type ExtraMatchingData<'a> = ();
+    type AttrValue = CssString;
+    type Identifier = CssString;
+    type LocalName = CssString;
+    type NamespaceUrl = CssString;
+    type NamespacePrefix = CssString;
+    type BorrowedNamespaceUrl = str;
+    type BorrowedLocalName = str;
+    type NonTSPseudoClass = PseudoClass;
+    type PseudoElement = PseudoElement;
+}
+
+/// Parses selector lists. Namespace prefixes aren't supported.
+pub(crate) struct SelectorParser;
+
+impl<'i> selectors::Parser<'i> for SelectorParser {
+    type Impl = Impl;
+    type Error = SelectorParseErrorKind;
+
+    fn parse_is_and_where(&self) -> bool {
+        true
+    }
+}
+
+pub(crate) type Selectors = SelectorList<Impl>;
+
+/// An element in a document, as `selectors` sees it.
+#[derive(Clone, Copy)]
+pub(crate) struct ElementRef<'a> {
+    pub document: &'a Document,
+    pub id: NodeId,
+}
+
+impl fmt::Debug for ElementRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "ElementRef({:?})", self.id)
+    }
+}
+
+impl<'a> ElementRef<'a> {
+    fn new(document: &'a Document, id: NodeId) -> Option<Self> {
+        document.node(id).as_element()?;
+        Some(Self { document, id })
+    }
+
+    fn element(&self) -> &'a prism_dom::Element {
+        self.document
+            .node(self.id)
+            .as_element()
+            .expect("ElementRef always points at an element")
+    }
+
+    /// The first element among `start` and the siblings `next` leads to.
+    fn find_element(
+        &self,
+        start: Option<NodeId>,
+        next: impl Fn(&prism_dom::Node) -> Option<NodeId>,
+    ) -> Option<Self> {
+        let mut current = start;
+        while let Some(id) = current {
+            if let Some(element) = Self::new(self.document, id) {
+                return Some(element);
+            }
+            current = next(self.document.node(id));
+        }
+        None
+    }
+}
+
+impl selectors::Element for ElementRef<'_> {
+    type Impl = Impl;
+
+    fn opaque(&self) -> OpaqueElement {
+        OpaqueElement::new(self.document.node(self.id))
+    }
+
+    fn parent_element(&self) -> Option<Self> {
+        Self::new(self.document, self.document.node(self.id).parent()?)
+    }
+
+    fn parent_node_is_shadow_root(&self) -> bool {
+        false
+    }
+
+    fn containing_shadow_host(&self) -> Option<Self> {
+        None
+    }
+
+    fn is_pseudo_element(&self) -> bool {
+        false
+    }
+
+    fn prev_sibling_element(&self) -> Option<Self> {
+        self.find_element(self.document.node(self.id).prev_sibling(), |n| {
+            n.prev_sibling()
+        })
+    }
+
+    fn next_sibling_element(&self) -> Option<Self> {
+        self.find_element(self.document.node(self.id).next_sibling(), |n| {
+            n.next_sibling()
+        })
+    }
+
+    fn first_element_child(&self) -> Option<Self> {
+        self.find_element(self.document.node(self.id).first_child(), |n| {
+            n.next_sibling()
+        })
+    }
+
+    fn is_html_element_in_html_document(&self) -> bool {
+        self.element().name.ns == ns!(html)
+    }
+
+    fn has_local_name(&self, local_name: &str) -> bool {
+        &*self.element().name.local == local_name
+    }
+
+    fn has_namespace(&self, namespace: &str) -> bool {
+        &*self.element().name.ns == namespace
+    }
+
+    fn is_same_type(&self, other: &Self) -> bool {
+        self.element().name == other.element().name
+    }
+
+    fn attr_matches(
+        &self,
+        namespace: &NamespaceConstraint<&CssString>,
+        local_name: &CssString,
+        operation: &AttrSelectorOperation<&CssString>,
+    ) -> bool {
+        self.element().attrs.iter().any(|attr| {
+            let namespace_matches = match namespace {
+                NamespaceConstraint::Any => true,
+                NamespaceConstraint::Specific(ns) => &*attr.name.ns == ns.as_ref(),
+            };
+            namespace_matches
+                && &*attr.name.local == local_name.as_ref()
+                && operation.eval_str(&attr.value)
+        })
+    }
+
+    fn match_non_ts_pseudo_class(
+        &self,
+        pseudo_class: &PseudoClass,
+        _context: &mut MatchingContext<Impl>,
+    ) -> bool {
+        match *pseudo_class {}
+    }
+
+    fn match_pseudo_element(
+        &self,
+        pseudo_element: &PseudoElement,
+        _context: &mut MatchingContext<Impl>,
+    ) -> bool {
+        match *pseudo_element {}
+    }
+
+    fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {}
+
+    fn is_link(&self) -> bool {
+        let element = self.element();
+        (element.is_html("a") || element.is_html("area") || element.is_html("link"))
+            && element.attr("href").is_some()
+    }
+
+    fn is_html_slot_element(&self) -> bool {
+        false
+    }
+
+    fn has_id(&self, id: &CssString, case_sensitivity: CaseSensitivity) -> bool {
+        self.element()
+            .id()
+            .is_some_and(|own| case_sensitivity.eq(own.as_bytes(), id.0.as_bytes()))
+    }
+
+    fn has_class(&self, name: &CssString, case_sensitivity: CaseSensitivity) -> bool {
+        self.element()
+            .classes()
+            .any(|class| case_sensitivity.eq(class.as_bytes(), name.0.as_bytes()))
+    }
+
+    fn has_custom_state(&self, _name: &CssString) -> bool {
+        false
+    }
+
+    fn imported_part(&self, _name: &CssString) -> Option<CssString> {
+        None
+    }
+
+    fn is_part(&self, _name: &CssString) -> bool {
+        false
+    }
+
+    fn is_empty(&self) -> bool {
+        self.document
+            .children(self.id)
+            .all(|child| match &self.document.node(child).data {
+                NodeData::Element(_) => false,
+                NodeData::Text(text) => text.is_empty(),
+                _ => true,
+            })
+    }
+
+    fn is_root(&self) -> bool {
+        self.document.node(self.id).parent() == Some(NodeId::DOCUMENT)
+    }
+
+    fn add_element_unique_hashes(&self, _filter: &mut BloomFilter) -> bool {
+        false
+    }
+}
+
+/// Matches selectors against one document's elements.
+pub(crate) struct Matcher<'a> {
+    document: &'a Document,
+    caches: SelectorCaches,
+}
+
+impl<'a> Matcher<'a> {
+    pub(crate) fn new(document: &'a Document) -> Self {
+        Self {
+            document,
+            caches: SelectorCaches::default(),
+        }
+    }
+
+    /// The highest specificity among the selectors in `list` that match the
+    /// element `id`, or `None` if none do.
+    pub(crate) fn matches(&mut self, list: &Selectors, id: NodeId) -> Option<u32> {
+        let element = ElementRef::new(self.document, id)?;
+        let quirks = match self.document.quirks_mode {
+            prism_dom::QuirksMode::NoQuirks => QuirksMode::NoQuirks,
+            prism_dom::QuirksMode::LimitedQuirks => QuirksMode::LimitedQuirks,
+            prism_dom::QuirksMode::Quirks => QuirksMode::Quirks,
+        };
+        let mut context = MatchingContext::new(
+            MatchingMode::Normal,
+            None,
+            &mut self.caches,
+            quirks,
+            NeedsSelectorFlags::No,
+            MatchingForInvalidation::No,
+        );
+        list.slice()
+            .iter()
+            .filter(|selector| matches_selector(selector, element, &mut context))
+            .map(Selector::specificity)
+            .max()
+    }
+}
+
+fn matches_selector(
+    selector: &Selector<Impl>,
+    element: ElementRef,
+    context: &mut MatchingContext<Impl>,
+) -> bool {
+    selectors::matching::matches_selector(selector, 0, None, element, context)
+}

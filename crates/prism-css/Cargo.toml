@@ -7,4 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+cssparser = "0.38.0"
+precomputed-hash = "0.1"
 prism-dom.workspace = true
+selectors = "0.43.0"

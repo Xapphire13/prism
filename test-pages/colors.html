@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Colors</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #333; background-color: #fff; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  .note { color: #666; font-size: 13px; margin: 0 0 12px; }
+  .swatch { padding: 10px 14px; margin: 6px 0; width: 420px; border: 1px solid #ccc; }
+  .backdrop { background-color: #263238; padding: 8px; width: 460px; }
+
+  #named { background-color: rebeccapurple; color: white; }
+  #named-caps { background-color: CornflowerBlue; }
+  #hex3 { background-color: #f80; }
+  #hex4 { background-color: #f808; }
+  #hex6 { background-color: #00897b; color: #ffffff; }
+  #hex8 { background-color: #00897b80; }
+  #rgb { background-color: rgb(255, 193, 7); }
+  #rgb-percent { background-color: rgb(100%, 50%, 0%); }
+  #rgba { background-color: rgba(233, 30, 99, 0.5); }
+  #rgb-slash { background-color: rgb(33 150 243 / 25%); }
+  #transparent { background-color: transparent; color: white; }
+  #current { color: #d84315; border: 3px solid currentcolor; }
+  #current-bg { color: #6a1b9a; background-color: currentColor; }
+  #current-inherited { color: #2e7d32; border: 3px solid; }
+</style>
+</head>
+<body>
+<h1>Colors</h1>
+<p class="note">Each swatch names the colour it should show. Translucent swatches sit on a dark backdrop
+so their transparency is visible.</p>
+
+<div class="swatch" id="named">rebeccapurple background, white text</div>
+<div class="swatch" id="named-caps">CornflowerBlue (names are case-insensitive)</div>
+<div class="swatch" id="hex3">#f80 — orange</div>
+<div class="swatch" id="hex6">#00897b — teal, white text</div>
+<div class="swatch" id="rgb">rgb(255, 193, 7) — amber</div>
+<div class="swatch" id="rgb-percent">rgb(100%, 50%, 0%) — orange</div>
+
+<div class="backdrop">
+  <div class="swatch" id="hex4">#f808 — half-transparent orange over dark grey</div>
+  <div class="swatch" id="hex8">#00897b80 — half-transparent teal</div>
+  <div class="swatch" id="rgba">rgba(233, 30, 99, 0.5) — half-transparent pink</div>
+  <div class="swatch" id="rgb-slash">rgb(33 150 243 / 25%) — faint blue (space syntax)</div>
+  <div class="swatch" id="transparent">transparent — the dark backdrop shows through, white text</div>
+</div>
+
+<div class="swatch" id="current">currentcolor: the border is the same deep orange as this text</div>
+<div class="swatch" id="current-bg">background-color: currentColor — solid purple, text invisible</div>
+<div class="swatch" id="current-inherited">border with no colour defaults to currentcolor: green text, green border</div>
+</body>
+</html>

@@ -1,0 +1,613 @@
+use prism_dom::Document;
+
+use crate::color::{SpecifiedColor, parse_color};
+use crate::properties::{LonghandId, SpecifiedValue};
+use crate::values::Length;
+use crate::*;
+
+/// Parses `html` and returns the computed style of the element with id
+/// `target`.
+fn style_of(html: &str, target: &str) -> ComputedStyle {
+    let document = Document::parse_html(html);
+    let styles = compute_styles(&document);
+    let id = document
+        .element_by_id(target)
+        .unwrap_or_else(|| panic!("no element #{target}"));
+    styles[id].clone()
+}
+
+/// The style of `#t` in a document with `css` in a `<style>` and `body` as
+/// the body's markup.
+fn style_with(css: &str, body: &str) -> ComputedStyle {
+    style_of(
+        &format!("<!DOCTYPE html><style>{css}</style><body>{body}"),
+        "t",
+    )
+}
+
+fn color(css: &str) -> Option<Color> {
+    let mut input = cssparser::Parser::new(css);
+    let parsed = parse_color(&mut input).ok()?;
+    input.expect_exhausted().ok()?;
+    match parsed {
+        SpecifiedColor::Rgba(color) => Some(color),
+        SpecifiedColor::CurrentColor => None,
+    }
+}
+
+fn px(value: f32) -> LengthPercentageAuto {
+    LengthPercentageAuto::Px(value)
+}
+
+fn approx(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
+}
+
+// Parsing.
+
+#[test]
+fn parses_rules_and_skips_at_rules() {
+    let sheet = Stylesheet::parse(
+        "p { color: red } @media print { p { color: blue } } @import 'x.css'; \
+         @frob { } div, span { margin: 0 }",
+    );
+    assert_eq!(sheet.len(), 2);
+}
+
+#[test]
+fn drops_invalid_selectors_and_unsupported_pseudo_classes() {
+    let sheet = Stylesheet::parse(
+        "p::nope { color: red } a:hover { color: red } p::before { color: red } \
+         p:first-child, p:not(.x) { color: red }",
+    );
+    assert_eq!(sheet.len(), 1);
+}
+
+#[test]
+fn drops_only_bad_declarations() {
+    let sheet = Stylesheet::parse(
+        "p { color: red; frob: 1; margin-left: 10quux; padding: -1px; width: 10px; color }",
+    );
+    let ids: Vec<_> = sheet.rules[0].declarations.iter().map(|d| d.id).collect();
+    assert_eq!(ids, [LonghandId::Color, LonghandId::Width]);
+}
+
+#[test]
+fn parses_important() {
+    let sheet =
+        Stylesheet::parse("p { color: red !important; width: 1px ! IMPORTANT; height: 1px }");
+    let important: Vec<_> = sheet.rules[0]
+        .declarations
+        .iter()
+        .map(|d| d.important)
+        .collect();
+    assert_eq!(important, [true, true, false]);
+}
+
+#[test]
+fn unclosed_block_keeps_its_declarations() {
+    let sheet = Stylesheet::parse("p { color: red } div { width: 5px;");
+    assert_eq!(sheet.len(), 2);
+    assert_eq!(sheet.rules[1].declarations.len(), 1);
+}
+
+#[test]
+fn parses_colors() {
+    assert_eq!(color("red"), Some(Color::rgb(255, 0, 0)));
+    assert_eq!(color("CornflowerBlue"), Some(Color::rgb(100, 149, 237)));
+    assert_eq!(color("#f80"), Some(Color::rgb(255, 136, 0)));
+    assert_eq!(color("#f808"), Some(Color::rgba(255, 136, 0, 136)));
+    assert_eq!(color("#00897b"), Some(Color::rgb(0, 137, 123)));
+    assert_eq!(color("#00897b80"), Some(Color::rgba(0, 137, 123, 128)));
+    assert_eq!(color("rgb(255, 193, 7)"), Some(Color::rgb(255, 193, 7)));
+    assert_eq!(color("RGB(100%, 50%, 0%)"), Some(Color::rgb(255, 128, 0)));
+    assert_eq!(
+        color("rgba(233, 30, 99, 0.5)"),
+        Some(Color::rgba(233, 30, 99, 128))
+    );
+    assert_eq!(
+        color("rgb(33 150 243 / 25%)"),
+        Some(Color::rgba(33, 150, 243, 64))
+    );
+    assert_eq!(color("rgba(0, 0, 0)"), Some(Color::BLACK));
+    assert_eq!(color("hsl(120, 100%, 25%)"), Some(Color::rgb(0, 128, 0)));
+    assert_eq!(
+        color("hsl(0deg 100% 50% / 0.5)"),
+        Some(Color::rgba(255, 0, 0, 128))
+    );
+    assert_eq!(color("transparent"), Some(Color::TRANSPARENT));
+    assert_eq!(color("currentColor"), None);
+    for bad in [
+        "#12",
+        "rgb(1, 2)",
+        "rgb(1 2, 3)",
+        "notacolor",
+        "12px",
+        "rgb(1, 2, 3, 4, 5)",
+    ] {
+        assert_eq!(color(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn expands_box_shorthands() {
+    let style = style_with("#t { margin: 1px 2px 3px; padding: 4px 5px }", "<div id=t>");
+    assert_eq!(
+        style.margin,
+        Edges {
+            top: px(1.0),
+            right: px(2.0),
+            bottom: px(3.0),
+            left: px(2.0)
+        }
+    );
+    let padding = |v| LengthPercentage::Px(v);
+    assert_eq!(
+        style.padding,
+        Edges {
+            top: padding(4.0),
+            right: padding(5.0),
+            bottom: padding(4.0),
+            left: padding(5.0)
+        }
+    );
+
+    let style = style_with("#t { margin: 0 auto; margin-top: 10% }", "<div id=t>");
+    assert_eq!(style.margin.top, LengthPercentageAuto::Percent(0.1));
+    assert_eq!(style.margin.right, LengthPercentageAuto::Auto);
+    assert_eq!(style.margin.bottom, px(0.0));
+}
+
+#[test]
+fn expands_border_shorthands() {
+    let style = style_with(
+        "#t { border: 2px solid red; border-left: dotted; border-top-color: blue }",
+        "<div id=t style='color: green'>",
+    );
+    let red = Color::rgb(255, 0, 0);
+    assert_eq!(
+        style.border.right,
+        BorderSide {
+            width: 2.0,
+            style: BorderStyle::Solid,
+            color: red
+        }
+    );
+    assert_eq!(style.border.top.color, Color::rgb(0, 0, 255));
+    // Parts a shorthand leaves out reset: medium width and currentcolor.
+    assert_eq!(
+        style.border.left,
+        BorderSide {
+            width: 3.0,
+            style: BorderStyle::Dotted,
+            color: Color::rgb(0, 128, 0)
+        }
+    );
+
+    let style = style_with(
+        "#t { border-width: 1px 2px 3px 4px; border-style: solid none; border-color: red }",
+        "<div id=t>",
+    );
+    let widths = Side::ALL.map(|side| style.border.get(side).width);
+    // Widths compute to 0 where the style is none.
+    assert_eq!(widths, [1.0, 0.0, 3.0, 0.0]);
+    assert_eq!(style.border.bottom.color, red);
+
+    let style = style_with("#t { border-width: thick }", "<div id=t>");
+    assert_eq!(style.border.top.width, 0.0);
+    let style = style_with(
+        "#t { border-style: solid; border-top-width: thin }",
+        "<div id=t>",
+    );
+    assert_eq!(style.border.top.width, 1.0);
+    assert_eq!(style.border.left.width, 3.0);
+}
+
+#[test]
+fn background_shorthand_sets_color_only() {
+    let style = style_with(
+        "#t { background: url(x.png) no-repeat #123456 }",
+        "<div id=t>",
+    );
+    assert_eq!(style.background_color, Color::rgb(0x12, 0x34, 0x56));
+    let style = style_with(
+        "#t { background-color: red; background: url(x.png) }",
+        "<div id=t>",
+    );
+    assert_eq!(style.background_color, Color::TRANSPARENT);
+}
+
+#[test]
+fn font_shorthand() {
+    let style = style_with(
+        "#t { font-weight: 100; font: italic bold 12px/1.5 \"Helvetica Neue\", sans-serif }",
+        "<div id=t>",
+    );
+    assert_eq!(style.font_style, FontStyle::Italic);
+    assert_eq!(style.font_weight, FontWeight::BOLD);
+    assert_eq!(style.font_size, 12.0);
+    assert_eq!(style.line_height, LineHeight::Number(1.5));
+    assert_eq!(
+        &*style.font_family,
+        [
+            FontFamily::Named("Helvetica Neue".into()),
+            FontFamily::Generic(GenericFontFamily::SansSerif)
+        ]
+    );
+    // A size and family are required; otherwise the declaration is dropped.
+    let style = style_with("#t { font-weight: 100; font: bold }", "<div id=t>");
+    assert_eq!(style.font_weight, FontWeight(100));
+}
+
+#[test]
+fn list_style_shorthand() {
+    let style = style_with("#t { list-style: inside square }", "<li id=t>");
+    assert_eq!(style.list_style_type, ListStyleType::Square);
+    let style = style_with("#t { list-style: none }", "<li id=t>");
+    assert_eq!(style.list_style_type, ListStyleType::None);
+}
+
+#[test]
+fn css_wide_keywords_expand_through_shorthands() {
+    let sheet = Stylesheet::parse("p { margin: inherit }");
+    let declarations = &sheet.rules[0].declarations;
+    assert_eq!(declarations.len(), 4);
+    assert!(
+        declarations
+            .iter()
+            .all(|d| matches!(d.value, SpecifiedValue::CssWide(_)))
+    );
+    // A CSS-wide keyword can't be mixed with other values.
+    assert!(
+        Stylesheet::parse("p { margin: 1px inherit }").rules[0]
+            .declarations
+            .is_empty()
+    );
+}
+
+#[test]
+fn parses_font_families() {
+    let style = style_with(
+        "#t { font-family: Iowan  Old Style, 'Georgia', serif }",
+        "<p id=t>",
+    );
+    assert_eq!(
+        &*style.font_family,
+        [
+            FontFamily::Named("Iowan Old Style".into()),
+            FontFamily::Named("Georgia".into()),
+            FontFamily::Generic(GenericFontFamily::Serif)
+        ]
+    );
+}
+
+#[test]
+fn display_maps_unsupported_values() {
+    for (value, expected) in [
+        ("flex", Display::Block),
+        ("inline-block", Display::Inline),
+        ("list-item", Display::ListItem),
+        ("table-cell", Display::Block),
+        ("none", Display::None),
+    ] {
+        let style = style_with(&format!("#t {{ display: {value} }}"), "<span id=t>");
+        assert_eq!(style.display, expected, "{value}");
+    }
+}
+
+// Units.
+
+#[test]
+fn resolves_length_units() {
+    let html = "<!DOCTYPE html><html style='font-size: 10px'><body style='font-size: 20px'>\
+                <div id=t style='margin: 1em 2rem 12pt 1in; padding-left: 1ex; width: 50%'>";
+    let style = style_of(html, "t");
+    assert_eq!(
+        style.margin,
+        Edges {
+            top: px(20.0),
+            right: px(20.0),
+            bottom: px(16.0),
+            left: px(96.0)
+        }
+    );
+    assert_eq!(style.padding.left, LengthPercentage::Px(10.0));
+    assert_eq!(style.width, LengthPercentageAuto::Percent(0.5));
+}
+
+#[test]
+fn em_lengths_use_the_elements_own_font_size() {
+    // The margin is declared before the font size but still resolves against it.
+    let style = style_with("#t { margin-top: 2em; font-size: 10px }", "<div id=t>");
+    assert_eq!(style.margin.top, px(20.0));
+}
+
+#[test]
+fn resolves_font_sizes() {
+    let parent = "<div style='font-size: 20px'><span id=t></span></div>";
+    for (value, expected) in [
+        ("1.5em", 30.0),
+        ("50%", 10.0),
+        ("2rem", 32.0),
+        ("small", 13.0),
+        ("x-large", 24.0),
+        ("larger", 24.0),
+        ("smaller", 20.0 / 1.2),
+        ("12pt", 16.0),
+        ("-1px", 20.0),
+    ] {
+        let style = style_with(&format!("#t {{ font-size: {value} }}"), parent);
+        assert!(
+            approx(style.font_size, expected),
+            "{value}: {}",
+            style.font_size
+        );
+    }
+}
+
+#[test]
+fn em_compounds_through_nesting() {
+    let style = style_with(
+        ".g { font-size: 1.5em }",
+        "<div class=g><div class=g><div class=g id=t>",
+    );
+    assert!(approx(style.font_size, 16.0 * 1.5 * 1.5 * 1.5));
+}
+
+#[test]
+fn rem_on_the_root_uses_the_initial_size() {
+    let style = style_of("<html id=t style='font-size: 2rem'>", "t");
+    assert_eq!(style.font_size, 32.0);
+}
+
+#[test]
+fn computes_line_heights() {
+    let css = "#p { font-size: 10px; line-height: 2 } #q { font-size: 10px; line-height: 2em } \
+               #r { font-size: 10px; line-height: 150% } #s { line-height: 1.5 }";
+    let body = "<div id=p><span id=t style='font-size: 20px'></span></div>\
+                <div id=q><span id=u style='font-size: 20px'></span></div>\
+                <div id=r><span id=v style='font-size: 20px'></span></div>";
+    let html = format!("<style>{css}</style>{body}");
+    // A number inherits as a number, so the child scales it to its own size.
+    assert_eq!(style_of(&html, "t").line_height, LineHeight::Number(2.0));
+    // Lengths and percentages inherit as the parent's px value.
+    assert_eq!(style_of(&html, "u").line_height, LineHeight::Px(20.0));
+    assert_eq!(style_of(&html, "v").line_height, LineHeight::Px(15.0));
+    assert_eq!(LineHeight::Number(2.0).resolve(20.0), Some(40.0));
+}
+
+#[test]
+fn relative_font_weights() {
+    for (parent, value, expected) in [
+        (400, "bolder", 700),
+        (700, "bolder", 900),
+        (300, "bolder", 400),
+        (400, "lighter", 100),
+        (700, "lighter", 400),
+        (900, "lighter", 700),
+    ] {
+        let style = style_with(
+            &format!("#t {{ font-weight: {value} }}"),
+            &format!("<div style='font-weight: {parent}'><span id=t>"),
+        );
+        assert_eq!(style.font_weight, FontWeight(expected), "{parent} {value}");
+    }
+}
+
+#[test]
+fn absolute_units_convert_at_parse_time() {
+    let sheet = Stylesheet::parse("p { border-top-width: 1in }");
+    assert_eq!(
+        sheet.rules[0].declarations[0].value,
+        SpecifiedValue::BorderWidth(Length::Px(96.0))
+    );
+}
+
+// Selectors and specificity.
+
+#[test]
+fn matches_selector_kinds() {
+    let body = "<div class='a b' id=outer data-x data-kind=ok lang=en-GB>\
+                  <p class=first>one</p><span>two</span><p id=t class=c>three</p>\
+                </div>";
+    for selector in [
+        "p",
+        "*",
+        ".c",
+        "#t",
+        "P",
+        "div > p",
+        "div p",
+        "#outer #t",
+        ".a.b p",
+        "span + p",
+        ".first ~ p",
+        "[data-x] p",
+        "[data-kind=ok] p",
+        "[data-kind='ok'] > .c",
+        "[lang|=en] p",
+        "[class~=b] p",
+        "[data-kind^=o] p",
+        "p:last-child",
+        "p:nth-child(3)",
+        "p:not(.first)",
+        ":is(span, .c)",
+        ":root p",
+    ] {
+        let style = style_with(&format!("{selector} {{ width: 7px }}"), body);
+        assert_eq!(style.width, px(7.0), "{selector} should match");
+    }
+    for selector in [
+        "span",
+        ".first + p",
+        "body > p",
+        "#t p",
+        "[data-kind=no] p",
+        "[data-y] p",
+        "p:first-child",
+        "span ~ span",
+        ".C",
+    ] {
+        let style = style_with(&format!("{selector} {{ width: 7px }}"), body);
+        assert_eq!(
+            style.width,
+            LengthPercentageAuto::Auto,
+            "{selector} shouldn't match"
+        );
+    }
+}
+
+#[test]
+fn specificity_beats_source_order() {
+    let body = "<div class=box id=t>";
+    let css = "#t { width: 1px } .box { width: 2px } div { width: 3px }";
+    assert_eq!(style_with(css, body).width, px(1.0));
+    let css = "div.box { width: 1px } .box { width: 2px }";
+    assert_eq!(style_with(css, body).width, px(1.0));
+    // A list's specificity is that of its most specific matching selector.
+    let css = "#nope, div { width: 1px } .box { width: 2px }";
+    assert_eq!(style_with(css, body).width, px(2.0));
+}
+
+#[test]
+fn later_rules_win_ties() {
+    let css = ".box { width: 1px } .box { width: 2px; width: 3px }";
+    assert_eq!(style_with(css, "<div class=box id=t>").width, px(3.0));
+    // Across style elements too.
+    let html = "<style>#t { width: 1px }</style><style>#t { width: 2px }</style><div id=t>";
+    assert_eq!(style_of(html, "t").width, px(2.0));
+}
+
+#[test]
+fn importance_and_inline_style() {
+    let body = "<div id=t class=box style='width: 1px; height: 1px'>";
+    // Inline beats any selector.
+    let style = style_with("#t { width: 2px }", body);
+    assert_eq!(style.width, px(1.0));
+    // !important beats inline.
+    let style = style_with(".box { width: 3px !important }", body);
+    assert_eq!(style.width, px(3.0));
+    // Important inline beats important rules.
+    let body = "<div id=t style='width: 1px !important'>";
+    let style = style_with("#t { width: 3px !important }", body);
+    assert_eq!(style.width, px(1.0));
+    // Among important declarations, specificity still counts.
+    let style = style_with(
+        "#t { width: 4px !important } div { width: 5px !important }",
+        "<div id=t>",
+    );
+    assert_eq!(style.width, px(4.0));
+}
+
+#[test]
+fn author_rules_beat_user_agent_rules() {
+    // The UA gives p a 1em margin; the author's type selector overrides it.
+    let style = style_with("p { margin-top: 0 }", "<p id=t>");
+    assert_eq!(style.margin.top, px(0.0));
+    assert_eq!(style.margin.bottom, px(16.0));
+}
+
+#[test]
+fn ignores_non_css_style_elements() {
+    let html = "<style type=text/plain>#t { width: 1px }</style><div id=t>";
+    assert_eq!(style_of(html, "t").width, LengthPercentageAuto::Auto);
+}
+
+// Inheritance.
+
+#[test]
+fn inherited_properties_flow_down() {
+    let css = "#p { color: red; font-family: monospace; font-style: italic; text-align: center; \
+               white-space: pre; background-color: blue; margin: 5px; width: 9px }";
+    let style = style_with(css, "<div id=p><div><span id=t>");
+    assert_eq!(style.color, Color::rgb(255, 0, 0));
+    assert_eq!(
+        &*style.font_family,
+        [FontFamily::Generic(GenericFontFamily::Monospace)]
+    );
+    assert_eq!(style.font_style, FontStyle::Italic);
+    assert_eq!(style.text_align, TextAlign::Center);
+    assert_eq!(style.white_space, WhiteSpace::Pre);
+    // Non-inherited properties start from their initial values.
+    assert_eq!(style.background_color, Color::TRANSPARENT);
+    assert_eq!(style.margin.top, px(0.0));
+    assert_eq!(style.width, LengthPercentageAuto::Auto);
+    assert_eq!(style.display, Display::Inline);
+}
+
+#[test]
+fn inherit_initial_and_unset() {
+    let css = "#p { color: red; background-color: blue; border: 2px solid green; text-align: right } \
+               #t { color: initial; background-color: inherit; border-top: inherit; \
+                    text-align: unset; display: unset }";
+    let style = style_with(css, "<div id=p><p id=t>");
+    assert_eq!(style.color, Color::BLACK);
+    assert_eq!(style.background_color, Color::rgb(0, 0, 255));
+    assert_eq!(style.border.top.width, 2.0);
+    assert_eq!(style.border.top.color, Color::rgb(0, 128, 0));
+    assert_eq!(style.border.bottom.width, 0.0);
+    assert_eq!(style.text_align, TextAlign::Right);
+    // unset on a non-inherited property is initial, beating the UA's block.
+    assert_eq!(style.display, Display::Inline);
+}
+
+#[test]
+fn currentcolor_uses_the_elements_color() {
+    let css = "#t { border: 1px solid; background-color: currentcolor; color: red }";
+    let style = style_with(css, "<div id=t>");
+    let red = Color::rgb(255, 0, 0);
+    assert_eq!(style.border.top.color, red);
+    assert_eq!(style.background_color, red);
+    // color: currentcolor is the inherited color.
+    let style = style_with(
+        "#p { color: blue } #t { color: currentcolor }",
+        "<div id=p><p id=t>",
+    );
+    assert_eq!(style.color, Color::rgb(0, 0, 255));
+}
+
+// The user-agent sheet and the Styles map.
+
+#[test]
+fn user_agent_defaults() {
+    let html = "<!DOCTYPE html><head><title>x</title></head><body>\
+                <h1 id=h1>a</h1><ul id=ul><li id=li>b<ul id=ul2></ul></li></ul>\
+                <b id=b>c</b><pre id=pre></pre><div hidden id=hidden></div>";
+    let document = Document::parse_html(html);
+    let styles = compute_styles(&document);
+    let get = |id| &styles[document.element_by_id(id).unwrap()];
+    assert_eq!(get("h1").font_size, 32.0);
+    assert_eq!(get("h1").font_weight, FontWeight::BOLD);
+    assert!(approx(get("h1").margin.top.resolve(0.0).unwrap(), 21.44));
+    assert_eq!(get("ul").padding.left, LengthPercentage::Px(40.0));
+    assert_eq!(get("li").display, Display::ListItem);
+    assert_eq!(get("ul2").list_style_type, ListStyleType::Circle);
+    assert_eq!(get("ul2").margin.top, px(0.0));
+    assert_eq!(get("b").font_weight, FontWeight::BOLD);
+    assert_eq!(get("pre").white_space, WhiteSpace::Pre);
+    assert_eq!(get("hidden").display, Display::None);
+
+    let head = document
+        .children(document.root_element().unwrap())
+        .next()
+        .unwrap();
+    assert_eq!(styles[head].display, Display::None);
+    let body = document.body().unwrap();
+    assert_eq!(styles[body].margin, Edges::all(px(8.0)));
+    assert!(user_agent_stylesheet().len() > 20);
+}
+
+#[test]
+fn text_nodes_use_their_parents_style() {
+    let document = Document::parse_html("<p id=p style='color: red'>hello</p><!-- c -->");
+    let styles = compute_styles(&document);
+    let p = document.element_by_id("p").unwrap();
+    let text = document.children(p).next().unwrap();
+    assert!(std::ptr::eq(&styles[text], &styles[p]));
+    assert!(styles.get(prism_dom::NodeId::DOCUMENT).is_none());
+    let comment = document
+        .descendants(prism_dom::NodeId::DOCUMENT)
+        .find(|&id| matches!(document.node(id).data, prism_dom::NodeData::Comment(_)))
+        .unwrap();
+    assert!(styles.get(comment).is_none());
+}

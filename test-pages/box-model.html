@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Box model</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 20px; background: #eceff1; color: #263238; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  .note { color: #546e7a; font-size: 13px; margin: 4px 0 8px; }
+
+  .outer { background-color: #ffffff; width: 600px; padding: 20px; border: 2px solid #90a4ae; margin: 0 0 16px; }
+
+  #margins { background-color: #bbdefb; margin: 10px 20px 30px 40px; }
+  #padding { background-color: #c8e6c9; padding: 5px 15px; }
+  #padding-one { background-color: #c8e6c9; padding: 12px; }
+  #padding-three { background-color: #c8e6c9; padding: 4px 8px 16px; }
+
+  #sides {
+    background-color: #fff3e0;
+    border-top: 4px solid #e65100;
+    border-right: 2px dashed #1565c0;
+    border-bottom: 6px double #2e7d32;
+    border-left: 8px dotted #6a1b9a;
+    padding: 8px;
+  }
+  #longhands {
+    border-width: 1px 2px 3px 4px;
+    border-style: solid;
+    border-color: red green blue orange;
+    padding: 8px;
+    margin-top: 12px;
+  }
+  #no-style { border-width: 10px; border-color: black; padding: 4px; margin-top: 12px; }
+  #thick { border: thick solid #455a64; margin-top: 12px; padding: 4px; }
+
+  #fixed { width: 200px; height: 60px; background-color: #ffccbc; }
+  #percent { width: 50%; height: 40px; background-color: #d1c4e9; margin-top: 8px; }
+  #auto-margin { width: 300px; margin: 8px auto; background-color: #b2dfdb; }
+
+  .nest { padding: 10px; border: 1px solid #78909c; }
+  #nest-1 { background-color: #eceff1; }
+  #nest-2 { background-color: #cfd8dc; }
+  #nest-3 { background-color: #b0bec5; }
+</style>
+</head>
+<body>
+<h1>Box model</h1>
+
+<div class="outer">
+  <p class="note">Margins: the blue box is offset 10px top, 20px right, 30px bottom, 40px left.</p>
+  <div id="margins">margin: 10px 20px 30px 40px</div>
+  <p class="note">Padding shorthands with two, one and three values.</p>
+  <div id="padding">padding: 5px 15px</div>
+  <div id="padding-one">padding: 12px</div>
+  <div id="padding-three">padding: 4px 8px 16px (left copies right)</div>
+</div>
+
+<div class="outer">
+  <p class="note">Each side differs: 4px solid orange top, 2px dashed blue right,
+  6px double green bottom, 8px dotted purple left.</p>
+  <div id="sides">Per-side border shorthands</div>
+  <div id="longhands">border-width/style/color with four values: red 1px top, green 2px right,
+  blue 3px bottom, orange 4px left</div>
+  <div id="no-style">border-width without border-style: no border is drawn (style is none, so widths compute to 0)</div>
+  <div id="thick">border: thick (5px) solid</div>
+</div>
+
+<div class="outer">
+  <p class="note">Sizes: a 200×60 box, a box half the container's width, and a centred 300px box.</p>
+  <div id="fixed">200px × 60px</div>
+  <div id="percent">width: 50%</div>
+  <div id="auto-margin">margin: 8px auto — centred</div>
+</div>
+
+<div class="outer">
+  <p class="note">Three nested boxes, each 10px of padding and a 1px border inside the last, getting darker.</p>
+  <div class="nest" id="nest-1">
+    Level 1
+    <div class="nest" id="nest-2">
+      Level 2
+      <div class="nest" id="nest-3">Level 3</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

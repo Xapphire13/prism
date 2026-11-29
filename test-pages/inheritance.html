@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inheritance</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; margin: 24px; color: #1a237e; font-size: 16px; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .note { font-family: Helvetica, sans-serif; font-size: 13px; color: #555; margin: 0 0 4px; }
+
+  .card {
+    color: #00695c;
+    font-family: "Courier New", monospace;
+    font-style: italic;
+    font-weight: bold;
+    line-height: 24px;
+    text-align: center;
+    border: 3px solid #00695c;
+    padding: 10px;
+    margin: 12px 0;
+    background-color: #e0f2f1;
+    width: 400px;
+  }
+
+  .reset-color { color: initial; }
+  .force-border { border: inherit; }
+  .force-bg { background-color: inherit; }
+  .plain { font-style: initial; font-weight: initial; text-align: initial; }
+</style>
+</head>
+<body>
+<h1>Inheritance</h1>
+<p class="note">The page's base text is dark blue Georgia. The card below sets teal, monospace, bold
+italic, centred text with a teal border and pale background.</p>
+
+<div class="card" id="card">
+  The card's own text.
+  <p id="inherits">This paragraph inherits colour, font family, weight, style, line-height and alignment
+  from the card, so it looks the same: teal, bold italic monospace, centred.
+  It has <b>no border</b> and <b>no background</b> of its own: borders, padding, margins, width and
+  backgrounds don't inherit.</p>
+  <p id="initial-color" class="reset-color">color: initial — this line is black, not teal.</p>
+  <p id="plain" class="plain">font-style/weight/text-align: initial — upright, normal weight, left-aligned,
+  but still teal monospace.</p>
+  <div id="inherit-border" class="force-border force-bg">border: inherit and background-color: inherit —
+  this box copies its parent's 3px teal border and pale background.</div>
+  <div>
+    <span id="deep">A span two levels down is still teal monospace.</span>
+  </div>
+</div>
+
+<p id="outside">After the card the text is back to dark blue Georgia, upright and left-aligned.</p>
+</body>
+</html>

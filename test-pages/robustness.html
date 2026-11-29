@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Malformed CSS</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  .note { color: #666; font-size: 13px; margin: 0 0 12px; }
+  .check { padding: 6px 10px; margin: 4px 0; background-color: #c62828; color: white; }
+
+  /* Unknown property and a bad value next to good ones: only the bad ones are dropped. */
+  #t-unknown-prop { frobnicate: 12; background-color: #2e7d32; }
+  #t-bad-value { background-color: #2e7d32; background-color: not-a-colour; padding: banana; }
+  #t-bad-unit { background-color: #2e7d32; margin-left: 10quux; }
+
+  /* An unknown at-rule, with and without a block, is skipped whole. */
+  @frobnicate something;
+  @unknown-block { #t-after-at { background-color: black; } }
+  #t-after-at { background-color: #2e7d32; }
+
+  /* @media is ignored for now: none of its rules apply. */
+  @media (max-width: 1px) { #t-media { background-color: black; } }
+  #t-media { background-color: #2e7d32; }
+
+  /* An invalid selector drops just its rule. */
+  #t-bad-selector:::nope, #t-bad-selector { background-color: black; }
+  #t-bad-selector { background-color: #2e7d32; }
+
+  /* Garbage between rules becomes part of the next rule's selector, which drops that one rule
+     (as in every browser), but nothing after it. */
+  }}} ;;; #t-garbage { background-color: black; }
+  #t-garbage { background-color: #2e7d32; }
+
+  /* A declaration with no colon or a missing semicolon is dropped up to the next semicolon. */
+  #t-missing-colon { background-color #000; background-color: #2e7d32; }
+
+  /* !important with odd spacing still counts. */
+  #t-important { background-color: #2e7d32 ! IMPORTANT; }
+  #t-important { background-color: #c62828; }
+
+  /* A rule missing its closing brace swallows the rest of the sheet, so it must come last.
+     Everything before it still applies, and the declarations inside it still apply. */
+  #t-unclosed { background-color: #2e7d32;
+</style>
+<style>
+  /* A second style element starts fresh after the unclosed rule above. */
+  #t-second-sheet { background-color: #2e7d32; }
+</style>
+</head>
+<body>
+<h1>Malformed CSS</h1>
+<p class="note">Every bar should be <b>green</b>. A red bar means a good rule was lost next to a bad one;
+black means a rule that should have been skipped was applied.</p>
+<div class="check" id="t-unknown-prop">Unknown property next to a good one</div>
+<div class="check" id="t-bad-value">Bad colour and length values next to a good one</div>
+<div class="check" id="t-bad-unit">Unknown unit next to a good declaration</div>
+<div class="check" id="t-after-at">Rule after unknown at-rules</div>
+<div class="check" id="t-media">Rule after an ignored @media block</div>
+<div class="check" id="t-bad-selector">Rule after an invalid selector list</div>
+<div class="check" id="t-garbage">Rule after stray braces and semicolons</div>
+<div class="check" id="t-missing-colon">Declaration after one missing its colon</div>
+<div class="check" id="t-important">!important with spaces and capitals</div>
+<div class="check" id="t-unclosed">Rule whose closing brace is missing</div>
+<div class="check" id="t-second-sheet">Rule in the next style element</div>
+</body>
+</html>

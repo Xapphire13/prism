@@ -224,6 +224,12 @@ impl Document {
         })
     }
 
+    /// The first element in tree order whose `id` attribute is `id`.
+    pub fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        self.descendants(NodeId::DOCUMENT)
+            .find(|&node| self.node(node).as_element().and_then(Element::id) == Some(id))
+    }
+
     /// The text of `id` and its descendants, concatenated.
     pub fn text_content(&self, id: NodeId) -> String {
         self.descendants(id)

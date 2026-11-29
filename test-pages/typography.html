@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Typography</title>
+<style>
+  html { font-size: 10px; }
+  body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 16px; margin: 24px; color: #212121; line-height: 1.4; }
+  h1 { font-size: 2em; margin: 0 0 12px; }
+  .note { color: #757575; font-size: 13px; }
+
+  #px { font-size: 20px; }
+  #em { font-size: 1.5em; }
+  #rem { font-size: 2rem; }
+  #percent { font-size: 75%; }
+  #kw-small { font-size: small; }
+  #kw-large { font-size: x-large; }
+  #kw-larger { font-size: larger; }
+
+  .grow { font-size: 1.2em; }
+
+  #bold { font-weight: bold; }
+  #w300 { font-weight: 300; }
+  #w900 { font-weight: 900; }
+  #bolder { font-weight: bolder; }
+  #italic { font-style: italic; }
+  #oblique { font-style: oblique; }
+
+  #serif { font-family: "Iowan Old Style", Georgia, serif; }
+  #mono { font-family: Menlo, Consolas, monospace; }
+
+  #lh-number { line-height: 2; }
+  #lh-px { line-height: 30px; }
+  #lh-em { font-size: 20px; line-height: 1.5em; }
+  #lh-percent { line-height: 150%; }
+  #lh-normal { line-height: normal; }
+
+  #center { text-align: center; }
+  #right { text-align: right; }
+  #justify { text-align: justify; }
+
+  #pre { white-space: pre; font-family: monospace; background: #f5f5f5; padding: 8px; }
+  #nowrap { white-space: nowrap; }
+</style>
+</head>
+<body>
+<h1 id="title">Typography</h1>
+<p class="note">The page's root font-size is 10px and the body's is 16px, so 1em = 16px and 1rem = 10px here.</p>
+
+<h2>Font sizes</h2>
+<p id="px">20px</p>
+<p id="em">1.5em = 24px</p>
+<p id="rem">2rem = 20px (rem follows the root's 10px, not the body)</p>
+<p id="percent">75% = 12px</p>
+<p id="kw-small">small = 13px</p>
+<p id="kw-large">x-large = 24px</p>
+<p id="kw-larger">larger = 19.2px (1.2 × the parent)</p>
+<div class="grow">1.2em: 19.2px
+  <div class="grow">1.2em again: 23.04px
+    <div class="grow" id="compound">and again: 27.648px — em compounds through nesting</div>
+  </div>
+</div>
+
+<h2>Weight and style</h2>
+<p id="bold">bold (700)</p>
+<p id="w300">weight 300, light</p>
+<p id="w900">weight 900, black</p>
+<p><b>bold text and a <span id="bolder">bolder span inside it (900)</span></b></p>
+<p id="italic">italic</p>
+<p id="oblique">oblique (drawn like italic)</p>
+
+<h2>Families</h2>
+<p id="serif">A serif family list: Iowan Old Style, then Georgia, then any serif.</p>
+<p id="mono">A monospace family list: Menlo, Consolas, monospace.</p>
+
+<h2>Line height</h2>
+<p id="lh-number">line-height: 2 — lines are twice the font size apart, and children scale it to their own size.
+Second line of text to see the spacing.</p>
+<p id="lh-px">line-height: 30px — fixed spacing. Second line of text to see the spacing.</p>
+<p id="lh-em">line-height: 1.5em on 20px text = 30px, and that 30px is what children inherit.</p>
+<p id="lh-percent">line-height: 150% of 16px = 24px.</p>
+<p id="lh-normal">line-height: normal — the font's own spacing.</p>
+
+<h2>Alignment and white space</h2>
+<p id="center">Centred text.</p>
+<p id="right">Right-aligned text.</p>
+<p id="justify">Justified text spreads each full line to both edges. It only shows once the paragraph
+wraps onto more than one line, so this one is long enough to wrap at most window widths.</p>
+<div id="pre">white-space: pre keeps
+    indentation,     runs of spaces,
+and line breaks exactly as written.</div>
+<p id="nowrap">white-space: nowrap keeps this whole sentence on one line even when the window is far too narrow to fit it.</p>
+</body>
+</html>

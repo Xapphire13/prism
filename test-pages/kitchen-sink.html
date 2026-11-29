@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The Lighthouse Keepers of Skerryvore</title>
+<style>
+  html { font-size: 16px; background-color: #f4f1ea; }
+  body {
+    font-family: "Iowan Old Style", Georgia, serif;
+    color: #2b2b2b;
+    margin: 0;
+    line-height: 1.55;
+  }
+
+  .masthead { background-color: #1f3a4d; color: #f4f1ea; padding: 14px 32px; border-bottom: 4px solid #c9a227; }
+  .masthead .site { font-family: Helvetica, Arial, sans-serif; font-weight: bold; font-size: 20px; letter-spacing: 1px; }
+  .masthead nav a { color: #c9d6df; margin-left: 18px; font-family: Helvetica, Arial, sans-serif; font-size: 14px; }
+
+  article { width: 640px; margin: 32px auto; padding: 32px 40px; background-color: #fffdf8; border: 1px solid #e0d9c8; }
+  article > header { margin-bottom: 24px; border-bottom: 1px solid #e0d9c8; padding-bottom: 16px; }
+  .kicker { font-family: Helvetica, Arial, sans-serif; text-transform: uppercase; font-size: 12px; color: #c9a227; font-weight: bold; }
+  article h1 { font-size: 2.25rem; line-height: 1.15; margin: 6px 0 10px; color: #1f3a4d; }
+  .byline { font-style: italic; color: #6b6b6b; font-size: 0.9em; margin: 0; }
+
+  article p { margin: 0 0 1em; text-align: justify; }
+  article p.lede { font-size: 1.2em; text-align: left; }
+  article h2 { font-size: 1.4rem; margin: 1.6em 0 0.5em; color: #1f3a4d; }
+
+  .pull {
+    margin: 24px -20px;
+    padding: 12px 20px;
+    border-left: 6px solid #c9a227;
+    background-color: rgba(201, 162, 39, 0.12);
+    font-size: 1.3em;
+    font-style: italic;
+    color: #5a4a12;
+  }
+
+  ul.facts { background-color: #f7f3e8; padding: 12px 12px 12px 36px; border: 1px dashed #c9b98a; }
+  ul.facts li { margin: 4px 0; }
+  ul.facts li strong { color: #1f3a4d; }
+  ol.log { list-style-type: upper-roman; }
+
+  pre.logbook {
+    font-family: Menlo, "Courier New", monospace;
+    font-size: 13px;
+    background-color: #1f2428;
+    color: #d6e2c8;
+    padding: 12px 16px;
+    white-space: pre;
+    line-height: 1.4;
+  }
+  code { background-color: #efe9da; padding: 0 3px; font-size: 0.9em; }
+
+  .aside { float: right; } /* float is unsupported: this must be ignored without harm */
+  .note-box { border: 2px solid #8a6d3b; background-color: #fcf8e3; color: #8a6d3b; padding: 10px 14px; font-family: Helvetica, Arial, sans-serif; font-size: 14px; }
+
+  footer { text-align: center; color: #888; font-family: Helvetica, Arial, sans-serif; font-size: 12px; padding: 24px; }
+</style>
+</head>
+<body>
+<header class="masthead" id="masthead">
+  <span class="site">The Northern Review</span>
+  <nav><a href="#">Essays</a><a href="#">Archive</a><a href="#">About</a></nav>
+</header>
+
+<article id="article">
+  <header>
+    <div class="kicker" id="kicker">Long read · Kitchen-sink test page</div>
+    <h1 id="headline">The Lighthouse Keepers of Skerryvore</h1>
+    <p class="byline" id="byline">By A. Correspondent · Twelve minutes</p>
+  </header>
+
+  <p class="lede" id="lede">This page combines everything the milestone supports. Correct rendering: a navy
+  masthead with a gold rule under it, then a cream article card 640px wide, centred, with justified serif
+  body text, navy headings, a gold-ruled pull quote, a dashed facts box, a dark logbook and a yellow note.</p>
+
+  <p id="body-para">Twelve miles off the coast, the tower rises a hundred and fifty-six feet from a reef that
+  vanishes at high tide. For eighty years three keepers at a time lived inside it, trimming wicks, winding the
+  clockwork that turned the lens, and writing in the <code id="inline-code">logbook</code> every four hours.
+  The work was <em>monotonous</em> and occasionally <strong>terrifying</strong>.</p>
+
+  <blockquote class="pull" id="pull">“You learn the sea's moods the way you learn a person's: slowly, and
+  never completely.”</blockquote>
+
+  <h2 id="section-head">What the keepers kept</h2>
+  <ul class="facts" id="facts">
+    <li><strong>Watches:</strong> four hours on, eight off, around the clock.</li>
+    <li><strong>Supplies:</strong> landed by boat every fortnight, weather permitting.</li>
+    <li id="fact-nested"><strong>Lamp:</strong> paraffin, then <em>electric</em> from 1959.</li>
+  </ul>
+
+  <p>The relief rota was strict. In order, a keeper's duties on arrival were:</p>
+  <ol class="log" id="log">
+    <li>Sign the log.</li>
+    <li>Inspect the lens.</li>
+    <li>Sleep, if possible.</li>
+  </ol>
+
+  <pre class="logbook" id="logbook">14 Mar 1931  0400  Wind NW 7, sea rough.   Light good.
+14 Mar 1931  0800  Wind NW 8.               Spray over gallery.
+14 Mar 1931  1200  Relief boat turned back.</pre>
+
+  <div class="note-box aside" id="note">Note: float is not supported yet; this box should simply sit in the
+  flow at full width with a brown border.</div>
+</article>
+
+<footer id="footer">Prism kitchen-sink test page · No networking, inline styles only</footer>
+</body>
+</html>
