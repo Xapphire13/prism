@@ -15,7 +15,7 @@ use selectors::context::{
     SelectorCaches,
 };
 use selectors::matching::ElementSelectorFlags;
-use selectors::parser::{Selector, SelectorParseErrorKind};
+use selectors::parser::{AncestorHashes, SelectorParseErrorKind};
 use selectors::{OpaqueElement, SelectorList};
 
 /// The `selectors` crate's view of our types.
@@ -52,11 +52,16 @@ impl ToCss for CssString {
 
 impl PrecomputedHash for CssString {
     fn precomputed_hash(&self) -> u32 {
-        // FNV-1a, used only by the ancestor bloom filter.
-        self.0.bytes().fold(0x811c_9dc5, |hash, byte| {
-            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-        })
+        bloom_hash(&self.0)
     }
+}
+
+/// The hash of a name in the ancestor bloom filter: FNV-1a. Elements'
+/// names, ids and classes must hash as selectors' do.
+fn bloom_hash(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// Pseudo-classes other than the tree-structural ones `selectors` handles
@@ -404,10 +409,18 @@ impl selectors::Element for ElementRef<'_> {
 }
 
 /// Matches selectors against one document's elements.
+///
+/// It keeps a bloom filter of the names, ids and classes of the elements
+/// whose descendants are being matched, which callers maintain with
+/// [`push_ancestor`](Self::push_ancestor) and
+/// [`pop_ancestor`](Self::pop_ancestor). Selectors that need an ancestor
+/// the filter can't hold, such as `.a .b` with no `.a` above, are
+/// rejected without walking up the tree.
 pub(crate) struct Matcher<'a> {
     document: &'a Document,
     caches: SelectorCaches,
     state: StateMatching,
+    ancestors: BloomFilter,
 }
 
 impl<'a> Matcher<'a> {
@@ -419,6 +432,32 @@ impl<'a> Matcher<'a> {
                 state,
                 consulted: Cell::new(false),
             },
+            ancestors: BloomFilter::new(),
+        }
+    }
+
+    /// The selectors-crate quirks mode of the document.
+    pub(crate) fn quirks_mode(&self) -> QuirksMode {
+        match self.document.quirks_mode {
+            prism_dom::QuirksMode::NoQuirks => QuirksMode::NoQuirks,
+            prism_dom::QuirksMode::LimitedQuirks => QuirksMode::LimitedQuirks,
+            prism_dom::QuirksMode::Quirks => QuirksMode::Quirks,
+        }
+    }
+
+    /// Adds the element `id` to the ancestors, before matching its
+    /// descendants.
+    pub(crate) fn push_ancestor(&mut self, id: NodeId) {
+        for hash in element_hashes(self.document, id) {
+            self.ancestors.insert_hash(hash);
+        }
+    }
+
+    /// Removes the element `id`, the last one pushed and not yet popped,
+    /// from the ancestors.
+    pub(crate) fn pop_ancestor(&mut self, id: NodeId) {
+        for hash in element_hashes(self.document, id) {
+            self.ancestors.remove_hash(hash);
         }
     }
 
@@ -429,16 +468,20 @@ impl<'a> Matcher<'a> {
 
     /// The highest specificity among the selectors in `list` that match the
     /// element `id`, or `None` if none do.
-    pub(crate) fn matches(&mut self, list: &Selectors, id: NodeId) -> Option<u32> {
+    ///
+    /// `hashes` holds each selector's [`ancestor_hashes`], for the bloom
+    /// filter, so every ancestor of `id` must have been pushed.
+    pub(crate) fn matches(
+        &mut self,
+        list: &Selectors,
+        hashes: &[AncestorHashes],
+        id: NodeId,
+    ) -> Option<u32> {
         let element = ElementRef::new(self.document, id, &self.state)?;
-        let quirks = match self.document.quirks_mode {
-            prism_dom::QuirksMode::NoQuirks => QuirksMode::NoQuirks,
-            prism_dom::QuirksMode::LimitedQuirks => QuirksMode::LimitedQuirks,
-            prism_dom::QuirksMode::Quirks => QuirksMode::Quirks,
-        };
+        let quirks = self.quirks_mode();
         let mut context = MatchingContext::new(
             MatchingMode::Normal,
-            None,
+            Some(&self.ancestors),
             &mut self.caches,
             quirks,
             NeedsSelectorFlags::No,
@@ -446,16 +489,34 @@ impl<'a> Matcher<'a> {
         );
         list.slice()
             .iter()
-            .filter(|selector| matches_selector(selector, element, &mut context))
-            .map(Selector::specificity)
+            .enumerate()
+            .filter(|&(i, selector)| {
+                let hashes = Some(&hashes[i]);
+                selectors::matching::matches_selector(selector, 0, hashes, element, &mut context)
+            })
+            .map(|(_, selector)| selector.specificity())
             .max()
     }
 }
 
-fn matches_selector(
-    selector: &Selector<Impl>,
-    element: ElementRef,
-    context: &mut MatchingContext<Impl>,
-) -> bool {
-    selectors::matching::matches_selector(selector, 0, None, element, context)
+/// The ancestor hashes of each selector in `list`, in order, for
+/// [`Matcher::matches`].
+pub(crate) fn ancestor_hashes(list: &Selectors, quirks_mode: QuirksMode) -> Box<[AncestorHashes]> {
+    list.slice()
+        .iter()
+        .map(|selector| AncestorHashes::new(selector, quirks_mode))
+        .collect()
+}
+
+/// The bloom filter hashes of the element `id`: its local name, namespace,
+/// id and classes. Nothing for other nodes.
+fn element_hashes(document: &Document, id: NodeId) -> impl Iterator<Item = u32> + '_ {
+    let element = document.node(id).as_element();
+    element.into_iter().flat_map(|element| {
+        [&*element.name.local, &*element.name.ns]
+            .into_iter()
+            .chain(element.id())
+            .chain(element.classes())
+            .map(bloom_hash)
+    })
 }

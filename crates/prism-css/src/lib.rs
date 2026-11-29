@@ -9,6 +9,7 @@
 mod cascade;
 mod color;
 mod properties;
+mod rule_index;
 mod selector;
 mod style;
 mod stylesheet;

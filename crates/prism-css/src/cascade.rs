@@ -5,11 +5,13 @@ use std::ops::Index;
 use std::sync::LazyLock;
 
 use prism_dom::{Document, NodeData, NodeId};
+use selectors::parser::AncestorHashes;
 
 use crate::properties::{CssWideKeyword, Declaration, LonghandId, SpecifiedValue};
-use crate::selector::{ElementState, Matcher};
+use crate::rule_index::RuleIndex;
+use crate::selector::{ElementState, Matcher, ancestor_hashes};
 use crate::style::ComputedStyle;
-use crate::stylesheet::{Stylesheet, parse_declarations};
+use crate::stylesheet::{StyleRule, Stylesheet, parse_declarations};
 use crate::values::{
     Length, LengthPercentage, LengthPercentageAuto, LineHeight, MEDIUM_BORDER_WIDTH,
     SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight,
@@ -112,11 +114,23 @@ pub fn compute_styles_with_state(document: &Document, state: ElementState) -> St
         .filter(|&id| is_css_style_element(document, id))
         .map(|id| Stylesheet::parse(&document.text_content(id)))
         .collect();
-    let sheets: Vec<(Origin, &Stylesheet)> = std::iter::once((Origin::UserAgent, &*USER_AGENT))
+    // Every rule, in cascade order, with its origin.
+    let rules: Vec<(Origin, &StyleRule)> = std::iter::once((Origin::UserAgent, &*USER_AGENT))
         .chain(author.iter().map(|sheet| (Origin::Author, sheet)))
+        .flat_map(|(origin, sheet)| sheet.rules.iter().map(move |rule| (origin, rule)))
         .collect();
+    let index = RuleIndex::new(rules.iter().map(|&(_, rule)| rule));
+    let mut candidates = Vec::new();
 
     let mut matcher = Matcher::new(document, state);
+    let quirks_mode = matcher.quirks_mode();
+    let hashes: Vec<_> = rules
+        .iter()
+        .map(|(_, rule)| ancestor_hashes(&rule.selectors, quirks_mode))
+        .collect();
+    // The elements around the one being styled, outermost first, which
+    // the matcher's ancestor filter holds.
+    let mut ancestors: Vec<NodeId> = Vec::new();
     let mut styles = Styles::default();
     let mut root_font_size = ComputedStyle::initial().font_size;
 
@@ -128,8 +142,25 @@ pub fn compute_styles_with_state(document: &Document, state: ElementState) -> St
             .and_then(|parent| styles.nodes.get(&parent).copied());
         match &node.data {
             NodeData::Element(element) => {
+                // Leave the subtrees finished since the last element.
+                while let Some(&last) = ancestors.last()
+                    && Some(last) != node.parent()
+                {
+                    matcher.pop_ancestor(last);
+                    ancestors.pop();
+                }
                 let inline = element.attr("style").map(parse_declarations);
-                let declarations = cascade(&mut matcher, &sheets, id, inline.as_deref());
+                index.candidates(
+                    element.id(),
+                    element.classes(),
+                    &element.name.local,
+                    &mut candidates,
+                );
+                let candidates = candidates.iter().map(|&number| {
+                    let (origin, rule) = rules[number as usize];
+                    (origin, rule, &*hashes[number as usize])
+                });
+                let declarations = cascade(&mut matcher, candidates, id, inline.as_deref());
                 let parent = parent_index.map_or(ComputedStyle::initial(), |i| &styles.styles[i]);
                 let is_root = node.parent() == Some(NodeId::DOCUMENT);
                 let style = compute(&declarations, parent, root_font_size, is_root);
@@ -138,6 +169,8 @@ pub fn compute_styles_with_state(document: &Document, state: ElementState) -> St
                 }
                 styles.nodes.insert(id, styles.styles.len());
                 styles.styles.push(style);
+                matcher.push_ancestor(id);
+                ancestors.push(id);
             }
             NodeData::Text(_) => {
                 if let Some(index) = parent_index {
@@ -165,24 +198,23 @@ fn is_css_style_element(document: &Document, id: NodeId) -> bool {
 /// [`LonghandId::index`].
 type Winners<'a> = [Option<&'a SpecifiedValue>; LonghandId::COUNT];
 
-/// Finds the declaration that wins for each longhand on the element `id`.
+/// Finds the declaration that wins for each longhand on the element `id`,
+/// from `rules`, the ones that might match it, in cascade order.
 fn cascade<'a>(
     matcher: &mut Matcher,
-    sheets: &[(Origin, &'a Stylesheet)],
+    rules: impl Iterator<Item = (Origin, &'a StyleRule, &'a [AncestorHashes])>,
     id: NodeId,
     inline: Option<&'a [Declaration]>,
 ) -> Winners<'a> {
     let mut matched: Vec<(Precedence, &Declaration)> = Vec::new();
-    for &(origin, sheet) in sheets {
-        for rule in &sheet.rules {
-            let Some(specificity) = matcher.matches(&rule.selectors, id) else {
-                continue;
-            };
-            matched.extend(rule.declarations.iter().map(|declaration| {
-                let precedence = Precedence::new(origin, declaration.important, specificity);
-                (precedence, declaration)
-            }));
-        }
+    for (origin, rule, hashes) in rules {
+        let Some(specificity) = matcher.matches(&rule.selectors, hashes, id) else {
+            continue;
+        };
+        matched.extend(rule.declarations.iter().map(|declaration| {
+            let precedence = Precedence::new(origin, declaration.important, specificity);
+            (precedence, declaration)
+        }));
     }
     matched.extend(inline.into_iter().flatten().map(|declaration| {
         let precedence = Precedence::new(Origin::Author, declaration.important, INLINE_SPECIFICITY);

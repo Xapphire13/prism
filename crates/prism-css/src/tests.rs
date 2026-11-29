@@ -479,6 +479,47 @@ fn later_rules_win_ties() {
 }
 
 #[test]
+fn rules_filed_under_several_keys_keep_source_order() {
+    // The first rule is found through both its class and its tag; the
+    // last must still win the tie it's later for.
+    let css = ".box, div { width: 1px } div { width: 2px } .box { width: 3px }";
+    assert_eq!(style_with(css, "<div id=t class=box>").width, px(3.0));
+    let css = ".box, #t { height: 1px } #t { height: 2px }";
+    assert_eq!(style_with(css, "<div id=t class=box>").height, px(2.0));
+}
+
+#[test]
+fn ids_and_classes_match_case_insensitively_only_in_quirks_mode() {
+    let body = "<div class=Box id=Outer><p id=t>x</p></div>";
+    let css = ".box p { width: 1px } #outer p { height: 1px }";
+    // No doctype: quirks mode.
+    let quirks = style_of(&format!("<style>{css}</style>{body}"), "t");
+    assert_eq!(quirks.width, px(1.0));
+    assert_eq!(quirks.height, px(1.0));
+    let standard = style_with(css, body);
+    assert_eq!(standard.width, LengthPercentageAuto::Auto);
+    assert_eq!(standard.height, LengthPercentageAuto::Auto);
+    // A class on the element itself, filed by its lowercased name.
+    let style = style_of("<style>.BOX { width: 4px }</style><p id=t class=box>", "t");
+    assert_eq!(style.width, px(4.0));
+}
+
+#[test]
+fn descendant_selectors_see_only_the_elements_own_ancestors() {
+    // The ancestor filter must forget a subtree once it's left: #t follows
+    // .side's subtree but isn't inside it.
+    let body = "<div class=side><section class=deep><p>in</p></section></div>                <div><p id=t>out</p></div>";
+    let css = ".side p { width: 1px } .deep p { height: 1px } div p { margin-top: 3px }";
+    let style = style_with(css, body);
+    assert_eq!(style.width, LengthPercentageAuto::Auto);
+    assert_eq!(style.height, LengthPercentageAuto::Auto);
+    assert_eq!(style.margin.top, px(3.0));
+    // And remember the ancestors it's still inside, however deep.
+    let body = "<div class=side><ul><li><span><b id=t>x</b></span></li></ul></div>";
+    assert_eq!(style_with(".side b { width: 5px }", body).width, px(5.0));
+}
+
+#[test]
 fn importance_and_inline_style() {
     let body = "<div id=t class=box style='width: 1px; height: 1px'>";
     // Inline beats any selector.
