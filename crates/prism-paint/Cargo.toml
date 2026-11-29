@@ -1,0 +1,11 @@
+[package]
+name = "prism-paint"
+description = "Display lists, and painting them into a Vello scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+prism-layout.workspace = true
+fernui-core.workspace = true

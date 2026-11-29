@@ -1,0 +1,11 @@
+[package]
+name = "prism-layout"
+description = "The box tree and layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+prism-dom.workspace = true
+prism-css.workspace = true

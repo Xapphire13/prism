@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+prism-dom = { path = "crates/prism-dom" }
+prism-css = { path = "crates/prism-css" }
+prism-layout = { path = "crates/prism-layout" }
+prism-paint = { path = "crates/prism-paint" }
+# FernUI is developed alongside Prism, so it's used from a sibling checkout.
+fernui = { path = "../fernui/crates/fernui" }
+fernui-core = { path = "../fernui/crates/fernui-core" }
