@@ -9,7 +9,7 @@ use crate::browser::Browser;
 use crate::location::Location;
 
 /// ⌘T opens a tab with its address field focused, ⌘L focuses the address
-/// field, ⌘W closes the tab, ⌘R reloads, and ⌘[ and ⌘] go back and forward.
+/// field and selects the address, ⌘W closes the tab, ⌘R reloads, and ⌘[ and ⌘] go back and forward.
 pub fn shortcuts(browser: Signal<Browser>, content: impl View) -> impl View {
     Shortcuts { browser, content }
 }
@@ -67,7 +67,11 @@ impl Widget for ShortcutsWidget {
                     });
                     focus_address(browser);
                 }),
-                "l" => Some(focus_address),
+                "l" => Some(|browser| {
+                    browser
+                        .with(|b| b.selected_tab().address_focus)
+                        .select_all();
+                }),
                 "w" => Some(|browser| browser.update(|b| b.close_tab(b.selected()))),
                 "r" => Some(|browser| browser.update(Browser::reload)),
                 "[" => Some(|browser| browser.update(Browser::back)),

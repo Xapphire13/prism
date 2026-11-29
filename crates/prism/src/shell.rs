@@ -157,6 +157,9 @@ mod tests {
         window.key(Key::Escape, Modifiers::default());
         assert_eq!(address(&window), Location::Welcome.to_string());
         assert!(address_field(&window).focused, "the field keeps focus");
+        // The reverted address is selected, so typing replaces it.
+        window.type_text("x");
+        assert_eq!(address(&window), "x");
         browser.with(|b| {
             assert_eq!(*b.selected_tab().location(), Location::Welcome);
             assert!(!b.selected_tab().can_go_back());
@@ -210,8 +213,12 @@ mod tests {
         // Typing replaces the selected address.
         window.type_text("x");
         assert_eq!(address(&window), "x");
-        // FernUI's `select_all_on_focus` only selects when focus moves to
-        // the field, so ⌘L with the caret already in it doesn't reselect.
+
+        // Again with the caret already in the field.
+        window.type_text("yz");
+        key(&mut window, "l");
+        window.type_text("w");
+        assert_eq!(address(&window), "w");
     }
 
     #[test]
@@ -309,6 +316,20 @@ mod tests {
             ));
             window.click(700.0, 400.0);
         });
+    }
+
+    #[test]
+    fn toolbar_starts_at_the_margin_without_traffic_lights() {
+        // Snapshots have no window controls, as in full screen.
+        let browser = signal(Browser::new(Location::Welcome));
+        let window = Snapshot::new(shell(browser, Lights::System), 1280.0, 800.0, 1.0);
+        let toggle = window
+            .tree()
+            .find(&|n| n.label.as_deref() == Some("Toggle sidebar"))
+            .expect("a sidebar button")
+            .bounds;
+        // The button's hover area starts 6 points before its icon.
+        assert_eq!(toggle.x0 - 6.0, CARD_INSET);
     }
 
     #[test]

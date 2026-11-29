@@ -31,6 +31,10 @@ pub fn page_view(browser: Signal<Browser>) -> impl View {
         .offset(offset)
         .fill()
         .clip_rounded(10.0)
+        // An edge for the white page on a light window, and a shadow to
+        // lift it off the material.
+        .border(1.0, ThemeColor::Separator)
+        .shadow(Shadow::CARD)
 }
 
 /// A page rendered by the engine, as wide as it's offered and as tall as

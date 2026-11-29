@@ -32,7 +32,7 @@ fn traffic_light(color: Color) -> impl View {
 /// Room for the traffic lights, or stand-ins, then the gap before the first
 /// button.
 fn traffic_lights(lights: Lights) -> impl View {
-    let insets = fernui::window_insets();
+    let controls = fernui::window_controls_frame();
     show(
         move || lights == Lights::Fake,
         || {
@@ -46,11 +46,10 @@ fn traffic_lights(lights: Lights) -> impl View {
         },
     )
     .otherwise(move || {
-        // `x0` is the zoom button's right edge plus the close button's left
-        // margin, so take that margin back off.
+        // In full screen there are no lights, so the toolbar starts the
+        // margin in from the window's edge.
         text("").padding_with(move || {
-            let x0 = insets.get().x0;
-            let lights_end = if x0 > 0.0 { x0 - BUTTON_TOP } else { 0.0 };
+            let lights_end = controls.get().map_or(0.0, |frame| frame.x1);
             Insets::new(lights_end + LIGHTS_GAP, 0.0, 0.0, 0.0)
         })
     })
