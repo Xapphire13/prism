@@ -4,6 +4,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -712,4 +713,239 @@ fn an_explicit_https_address_doesnt_fall_back() {
         assert_eq!(tab.url().as_str(), https);
     });
     assert!(has_label(&window, "Secure connection"));
+}
+
+// The page and the pointer.
+
+/// The page's bounds in the window. Its top moves up as it scrolls.
+fn page_bounds(window: &Snapshot) -> fernui::Rect {
+    window.get_by_role_and_label(Role::Group, "Page").bounds
+}
+
+/// The window point over page point `(x, y)`, as the page is scrolled now.
+fn on_page(window: &Snapshot, x: f64, y: f64) -> (f64, f64) {
+    let bounds = page_bounds(window);
+    (bounds.x0 + x, bounds.y0 + y)
+}
+
+/// Block-level links and boxes 80px tall, from the top of the page.
+const LINKS: &str = "<title>Links</title><style>\
+    body { margin: 0; font: 30px sans-serif } \
+    a, div { display: block; height: 80px } \
+    #box { background: rgb(200, 0, 0) } \
+    #box:hover { background: rgb(0, 160, 0) } \
+    #far { margin-top: 3000px }\
+    </style>\
+    <a id=next href='b.html'>Next</a>\
+    <a id=js href='javascript:alert(1)'>Script</a>\
+    <a id=jump href='#far'>Jump</a>\
+    <div id=box></div>\
+    <p id=text>Plain text</p>\
+    <div id=far>Far away</div>\
+    <div style='height: 2000px'></div>";
+const NEXT: (f64, f64) = (300.0, 40.0);
+const SCRIPT: (f64, f64) = (300.0, 120.0);
+const JUMP: (f64, f64) = (300.0, 200.0);
+const BOX: (f64, f64) = (300.0, 280.0);
+
+/// The links page, beside the page `b.html` it links to, in a folder
+/// named for the test.
+fn links_pages(test: &str) -> (TempPage, Url) {
+    let page = TempPage::new(&format!("links-{test}"), LINKS);
+    let next = page.dir.join("b.html");
+    std::fs::write(&next, "<title>B</title><p>Page B").unwrap();
+    (page, Url::from_file_path(next).unwrap())
+}
+
+fn window_pixels(window: &mut Snapshot) -> Vec<u8> {
+    let png = window.render_png().expect("render failed");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    pixels
+}
+
+fn pixels_near(pixels: &[u8], rgb: [u8; 3]) -> usize {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| (0..3).all(|i| p[i].abs_diff(rgb[i]) < 12))
+        .count()
+}
+
+fn hover_page(window: &mut Snapshot, (x, y): (f64, f64)) {
+    let (x, y) = on_page(window, x, y);
+    window.hover(x, y);
+    window.frame();
+}
+
+fn click_page(window: &mut Snapshot, (x, y): (f64, f64), modifiers: Modifiers) {
+    let (x, y) = on_page(window, x, y);
+    window.click_with(x, y, 1, modifiers);
+}
+
+#[test]
+fn hovering_restyles_the_page() {
+    let (page, _) = links_pages("hovering_restyles_the_page");
+    let navigator = navigator(page.url());
+    let mut window = window(navigator);
+    settle(&mut window);
+    let (red, green) = ([200, 0, 0], [0, 160, 0]);
+    let before = window_pixels(&mut window);
+    assert!(pixels_near(&before, red) > 10_000);
+    assert_eq!(pixels_near(&before, green), 0);
+
+    hover_page(&mut window, BOX);
+    let hovered = window_pixels(&mut window);
+    assert!(pixels_near(&hovered, green) > 10_000, "the box turns green");
+    assert_eq!(pixels_near(&hovered, red), 0);
+
+    // Off the box, and out of the window.
+    hover_page(&mut window, NEXT);
+    assert!(pixels_near(&window_pixels(&mut window), red) > 10_000);
+    hover_page(&mut window, BOX);
+    window.leave_window();
+    window.frame();
+    assert!(pixels_near(&window_pixels(&mut window), red) > 10_000);
+}
+
+#[test]
+fn hovering_a_link_shows_where_it_goes() {
+    let (page, next) = links_pages("hovering_a_link_shows_where_it_goes");
+    let navigator = navigator(page.url());
+    let mut window = window(navigator);
+    settle(&mut window);
+    assert!(!has_label(&window, next.as_str()));
+    hover_page(&mut window, NEXT);
+    assert!(has_label(&window, next.as_str()));
+    hover_page(&mut window, BOX);
+    assert!(!has_label(&window, next.as_str()));
+    // Scripts don't run, so script links go nowhere.
+    hover_page(&mut window, SCRIPT);
+    assert!(
+        !window
+            .tree()
+            .find(&|n| n
+                .label
+                .as_deref()
+                .is_some_and(|l| l.starts_with("javascript")))
+            .is_some()
+    );
+}
+
+#[test]
+fn clicking_a_link_follows_it() {
+    let (page, next) = links_pages("clicking_a_link_follows_it");
+    let navigator = navigator(page.url());
+    let mut window = window(navigator);
+    settle(&mut window);
+    click_page(&mut window, NEXT, Modifiers::default());
+    settle(&mut window);
+    navigator.browser.with(|b| {
+        assert_eq!(b.tabs().len(), 1);
+        let tab = b.selected_tab();
+        assert_eq!(*tab.url(), next);
+        assert_eq!(tab.title(), "B");
+        assert!(tab.can_go_back());
+    });
+    assert_eq!(address(&window), next.to_string());
+}
+
+#[test]
+fn command_clicking_a_link_opens_it_in_a_background_tab() {
+    let (page, next) = links_pages("command_clicking_a_link_opens_it_in_a_background_tab");
+    let navigator = navigator(page.url());
+    let mut window = window(navigator);
+    settle(&mut window);
+    click_page(&mut window, NEXT, command());
+    settle(&mut window);
+    navigator.browser.with(|b| {
+        assert_eq!(b.tabs().len(), 2);
+        assert_eq!(
+            *b.selected_tab().url(),
+            page.url(),
+            "the page stays showing"
+        );
+        assert_eq!(*b.tabs()[1].url(), next);
+        assert_eq!(b.tabs()[1].title(), "B");
+    });
+}
+
+#[test]
+fn script_links_and_presses_that_leave_the_link_do_nothing() {
+    let (page, _) = links_pages("script_links_and_presses_that_leave_the_link_do_nothing");
+    let navigator = navigator(page.url());
+    let mut window = window(navigator);
+    settle(&mut window);
+    click_page(&mut window, SCRIPT, Modifiers::default());
+    // Pressing a link and releasing elsewhere isn't a click.
+    let from = on_page(&window, NEXT.0, NEXT.1);
+    let to = on_page(&window, BOX.0, BOX.1);
+    window.drag(from, to);
+    settle(&mut window);
+    navigator.browser.with(|b| {
+        let tab = b.selected_tab();
+        assert_eq!(b.tabs().len(), 1);
+        assert_eq!(*tab.url(), page.url());
+        assert!(!tab.is_loading() && !tab.can_go_back());
+    });
+}
+
+#[test]
+fn fragment_links_scroll_without_loading() {
+    let (page, _) = links_pages("fragment_links_scroll_without_loading");
+    let navigator = navigator(page.url());
+    let mut window = window(navigator);
+    settle(&mut window);
+    let top = page_bounds(&window).y0;
+    click_page(&mut window, JUMP, Modifiers::default());
+    window.frame();
+    navigator.browser.with(|b| {
+        let tab = b.selected_tab();
+        assert!(!tab.is_loading());
+        assert!(!tab.can_go_back());
+        assert_eq!(*tab.url(), page.url());
+    });
+    // #far starts 3000px below the page's first 400 or so.
+    let scrolled = top - page_bounds(&window).y0;
+    assert!(
+        scrolled > 3300.0 && scrolled < 3600.0,
+        "scrolled {scrolled}px"
+    );
+    // An empty fragment goes back to the top.
+    std::fs::write(&page.path, LINKS.replace("#far", "#")).unwrap();
+    navigator.reload();
+    settle(&mut window);
+    click_page(&mut window, JUMP, Modifiers::default());
+    window.frame();
+    assert_eq!(page_bounds(&window).y0, top);
+}
+
+#[test]
+fn the_page_asks_for_a_cursor() {
+    let page = Rc::new(crate::page::Page::from_html(LINKS, None));
+    let interaction = page_view::Interaction {
+        navigator: navigator(welcome()),
+        offset: signal(0.0),
+        hovered_link: signal(None),
+        cursor: signal(prism_css::Cursor::Auto),
+    };
+    let canvas = page_view::PageCanvas::new(move || page.clone()).interactive(interaction);
+    let mut window = Snapshot::new(canvas, 600.0, 3600.0, 1.0);
+    window.frame();
+    let cursor_at = |window: &mut Snapshot, (x, y): (f64, f64)| {
+        let (x, y) = on_page(window, x, y);
+        window.hover(x, y);
+        interaction.cursor.get()
+    };
+    use prism_css::Cursor;
+    assert_eq!(cursor_at(&mut window, (10.0, 40.0)), Cursor::Pointer);
+    assert_eq!(cursor_at(&mut window, BOX), Cursor::Default);
+    // The paragraph's text starts below its 30px margin.
+    assert_eq!(cursor_at(&mut window, (20.0, 370.0)), Cursor::Text);
+    window.leave_window();
+    assert_eq!(interaction.cursor.get(), Cursor::Auto);
 }

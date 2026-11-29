@@ -74,6 +74,13 @@ impl Navigator {
         });
     }
 
+    /// Opens a tab going to `to` behind the selected one.
+    pub fn open_background_tab(self, to: impl Into<Typed>) {
+        self.update(|b| {
+            b.open_background_tab(to);
+        });
+    }
+
     pub fn close_tab(self, id: TabId) {
         self.update(|b| b.close_tab(id));
     }

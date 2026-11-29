@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Links and hover</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  li { margin: 4px 0; }
+
+  /* Hover: these turn green only while the pointer is over them. */
+  .hover-box { padding: 10px; margin: 6px 0; background: #c62828; color: white; }
+  .hover-box:hover { background: #2e7d32; }
+  .outer { padding: 10px; background: #eee; }
+  .outer:hover { background: #c8e6c9; }
+  .outer:hover .inner-note { color: #2e7d32; font-weight: bold; }
+  .press { padding: 10px; background: #1565c0; color: white; }
+  .press:active { background: #0d47a1; }
+  a.hover-link:hover { color: #2e7d32; text-decoration: none; }
+  a.styled { color: #6a1b9a; text-decoration: underline dotted; }
+
+  /* Decorations. */
+  .under { text-decoration: underline; }
+  .over { text-decoration: overline; }
+  .through { text-decoration: line-through; }
+  .red-under { text-decoration: underline red; }
+  .double { text-decoration: underline double #1565c0; }
+  .dashed { text-decoration: underline dashed; }
+  .wavy { text-decoration: underline wavy #c62828; }
+  .all { text-decoration: underline overline line-through; }
+  .propagate { text-decoration: underline #2e7d32; }
+  .propagate em { color: #c62828; }
+
+  .cursor-help { cursor: help; border-bottom: 1px dotted; }
+  .cursor-none-link { cursor: default; }
+  #target { margin-top: 1600px; background: #fff8e1; }
+</style>
+</head>
+<body>
+<h1 id="top">Links and hover</h1>
+<p class="intro">Moving the pointer over this page changes how it looks, and links can be followed.
+Each item says what should happen. Hovering any link shows where it goes at the bottom left of the
+page. Prism can't change the pointer's cursor yet, so the cursors named below don't show.</p>
+
+<section id="hover">
+  <h2>Hover and active</h2>
+  <div class="hover-box" id="t-hover">This bar is red, and turns green while the pointer is over it.</div>
+  <div class="outer" id="t-ancestor">This panel turns light green while the pointer is anywhere over it,
+    including over <span class="inner-note" id="t-inner">this note, which turns green and bold</span>:
+    <code>:hover</code> matches the hovered element's ancestors too.</div>
+  <div class="press" id="t-active">This bar turns darker blue only while the mouse button is held down on it.</div>
+</section>
+
+<section id="links">
+  <h2>Links</h2>
+  <ul>
+    <li><a href="selectors.html" id="t-relative">A relative link</a> is blue and underlined, asks for a
+      pointing hand, and opens <code>selectors.html</code> beside this page.</li>
+    <li><a href="https://example.com/" id="t-absolute">An absolute link</a> opens example.com.</li>
+    <li><a href="#target" id="t-fragment">A fragment link</a> scrolls down to the yellow box at the
+      bottom of this page without reloading. <a href="#" id="t-empty-fragment">An empty fragment</a>
+      scrolls back to the top.</li>
+    <li><a href="selectors.html" id="t-nested">A link with <em>emphasis</em>, <strong>bold text</strong>
+      and <code>code</code> inside</a> is underlined all the way across, and clicking any part of it
+      follows it.</li>
+    <li><a href="javascript:alert('no')" id="t-script">A script link</a> does nothing when clicked,
+      since scripts don't run.</li>
+    <li><a class="hover-link" href="colors.html" id="t-hover-link">This link</a> turns green and loses its
+      underline while hovered.</li>
+    <li><a class="styled" href="typography.html" id="t-styled">This link</a> is purple with a dotted
+      underline.</li>
+    <li><a id="t-anchor" name="anchor">An anchor without an href</a> is ordinary text: not blue, not
+      underlined, and not clickable.</li>
+    <li><a href="ua-defaults.html" class="cursor-none-link">This link</a> asks for the arrow cursor, since
+      it sets <code>cursor: default</code>.</li>
+  </ul>
+  <p>⌘-clicking a link opens it in a new tab behind this one.</p>
+</section>
+
+<section id="decorations">
+  <h2>Text decorations</h2>
+  <p class="under" id="t-under">This line is underlined.</p>
+  <p class="over" id="t-over">This line has a line over it.</p>
+  <p class="through" id="t-through">This line is struck through.</p>
+  <p class="red-under" id="t-red-under">This black text has a red underline.</p>
+  <p class="double" id="t-double">This line has a double blue underline.</p>
+  <p class="dashed" id="t-dashed">This line has a dashed underline.</p>
+  <p class="wavy" id="t-wavy">This line has a wavy red underline.</p>
+  <p class="all" id="t-all">This line has all three lines.</p>
+  <p class="propagate" id="t-propagate">The green underline runs under this whole line, even under
+    <em>this red text</em>, since a box's underline is drawn in its own colour across its
+    descendants.</p>
+  <p>The <span class="cursor-help" title="help">dotted word</span> asks for a help cursor.</p>
+</section>
+
+<section id="target">
+  <h2>Fragment target</h2>
+  <p>The fragment link scrolled here. <a href="#top">Back to the top</a>.</p>
+</section>
+</body>
+</html>

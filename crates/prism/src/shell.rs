@@ -33,15 +33,16 @@ pub fn shell(navigator: Navigator, lights: Lights) -> impl View {
             move || sidebar_visible.get(),
             move || sidebar::sidebar(navigator),
         ),
-        focus_target::focus_target(page_focus, page_view::page_view(navigator.browser))
-            .padding_with(move || {
+        focus_target::focus_target(page_focus, page_view::page_view(navigator)).padding_with(
+            move || {
                 let leading = if sidebar_visible.get() {
                     0.0
                 } else {
                     CARD_INSET
                 };
                 Insets::new(leading, 0.0, CARD_INSET, CARD_INSET)
-            }),
+            },
+        ),
     ))
     .spacing(0.0)
     .fill();

@@ -1,5 +1,8 @@
 //! The page card: the selected tab's page, laid out and painted by the
-//! engine, scrolling vertically.
+//! engine, scrolling vertically. Pages respond to the pointer: hovering
+//! restyles `:hover` rules, pressing restyles `:active` ones, clicking a
+//! link follows it (⌘-click opens it in a background tab), and a status
+//! line at the bottom left shows where a hovered link goes.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,14 +11,20 @@ use fernui::prelude::*;
 use fernui::reactive::request_redraw;
 use fernui::vello::kurbo::{Affine, Rect};
 use fernui::vello::peniko::Fill;
-use fernui::{Constraints, LayoutCx, PaintCx, Point, Size, Widget};
-use prism_layout::LayoutEngine;
+use fernui::{
+    Constraints, Event, EventCx, Insets, LayoutCx, Modifiers, Node, PaintCx, Point, Role, Size,
+    Widget,
+};
+use prism_css::{Cursor, ElementState, Styles, compute_styles_with_state};
+use prism_dom::{Document, NodeId, Url};
+use prism_layout::{Fragment, LayoutEngine, PageLayout};
 use prism_paint::{DisplayList, to_vello};
 
-use crate::browser::Browser;
+use crate::navigator::Navigator;
 use crate::page::Page;
 
-pub fn page_view(browser: Signal<Browser>) -> impl View {
+pub fn page_view(navigator: Navigator) -> impl View {
+    let browser = navigator.browser;
     let page = move || browser.with(|b| b.selected_tab().page().clone());
 
     // Start each page, and each tab, at the top, but leave the scroll
@@ -29,9 +38,23 @@ pub fn page_view(browser: Signal<Browser>) -> impl View {
         }
     });
 
-    scroll_view(PageCanvas::new(page))
+    let interaction = Interaction {
+        navigator,
+        offset,
+        hovered_link: signal(None),
+        cursor: signal(Cursor::Auto),
+    };
+    let hovered_link = interaction.hovered_link;
+    scroll_view(PageCanvas::new(page).interactive(interaction))
         .offset(offset)
         .fill()
+        .overlay(
+            Alignment::BOTTOM_LEADING,
+            show(
+                move || hovered_link.with(Option::is_some),
+                move || status_line(hovered_link),
+            ),
+        )
         .clip_rounded(10.0)
         // An edge for the white page on a light window, and a shadow to
         // lift it off the material.
@@ -39,15 +62,63 @@ pub fn page_view(browser: Signal<Browser>) -> impl View {
         .shadow(Shadow::CARD)
 }
 
+/// Where the hovered link goes, in a small bubble over the page's bottom
+/// left corner, as Safari and Firefox show it.
+///
+/// The bubble covers the page beneath it, so a link right under it loses
+/// its hover once the pointer reaches the bubble, which then hides.
+fn status_line(link: Signal<Option<Url>>) -> impl View {
+    text(move || link.with(|link| link.as_ref().map(Url::to_string).unwrap_or_default()))
+        .font(Font::new(11.0, 400.0))
+        .color(ThemeColor::SecondaryText)
+        .line_limit(1)
+        .truncation(Truncation::Middle)
+        .padding(Insets::new(7.0, 3.0, 7.0, 4.0))
+        .background(ThemeColor::Surface)
+        .clip_rounded(5.0)
+        .border(1.0, ThemeColor::Separator)
+        .max_width(560.0)
+        .padding(6.0)
+}
+
+/// What an interactive page canvas reports and changes as the pointer
+/// moves over it and clicks.
+#[derive(Clone, Copy)]
+pub struct Interaction {
+    /// Follows links.
+    pub navigator: Navigator,
+    /// The enclosing scroll view's offset, set to scroll to a fragment.
+    pub offset: Signal<f64>,
+    /// Where the hovered link goes, if the pointer is over one.
+    pub hovered_link: Signal<Option<Url>>,
+    /// The cursor the page asks for under the pointer, with `auto`
+    /// resolved to `text` over text and `default` elsewhere.
+    ///
+    /// FernUI has no way to set the pointer's cursor yet, so nothing shows
+    /// it; it's kept here for when it does.
+    pub cursor: Signal<Cursor>,
+}
+
 /// A page rendered by the engine, as wide as it's offered and as tall as
 /// its content (or the viewport, if that's taller).
 pub struct PageCanvas<F> {
     page: F,
+    interaction: Option<Interaction>,
 }
 
 impl<F: Fn() -> Rc<Page> + 'static> PageCanvas<F> {
     pub fn new(page: F) -> Self {
-        Self { page }
+        Self {
+            page,
+            interaction: None,
+        }
+    }
+
+    /// Follows links and reports what's hovered through `interaction`.
+    /// Without it, the page still restyles as it's hovered and pressed.
+    pub fn interactive(mut self, interaction: Interaction) -> Self {
+        self.interaction = Some(interaction);
+        self
     }
 }
 
@@ -65,16 +136,54 @@ impl<F: Fn() -> Rc<Page> + 'static> View for PageCanvas<F> {
             rendered: None,
             engine: LayoutEngine::new(),
             size: Size::ZERO,
+            interaction: self.interaction,
+            pointer: PointerState::default(),
         })
     }
 }
 
-/// The page's display list, for the page and width it was laid out for.
+/// The page's layout and display list, for the page, width and element
+/// state it was laid out for.
 struct Rendered {
     page: Rc<Page>,
     width: f32,
     height: f32,
+    /// The state the styles were computed for: always the default for a
+    /// page whose styles don't depend on it.
+    state: ElementState,
+    /// The page restyled for `state`, or `None` to use its own styles.
+    restyled: Option<Styles>,
+    layout: PageLayout,
     list: DisplayList,
+}
+
+impl Rendered {
+    fn styles(&self) -> &Styles {
+        self.restyled.as_ref().unwrap_or(&self.page.styles)
+    }
+}
+
+/// What the pointer is doing to the page. Node ids are the shown page's,
+/// so this is reset whenever another page is shown.
+#[derive(Default)]
+struct PointerState {
+    /// The page this state is for.
+    page: Option<*const Page>,
+    elements: ElementState,
+    /// Where the pointer is in the viewport (the page point less the
+    /// scroll offset), so hover follows the page as it scrolls under a
+    /// still pointer.
+    viewport: Option<Point>,
+    /// The page point last hit-tested.
+    tested: Option<Point>,
+    press: Option<Press>,
+}
+
+/// A press on the page that hasn't been released yet.
+struct Press {
+    /// The link pressed, if any. Releasing over the same link follows it.
+    link: Option<NodeId>,
+    modifiers: Modifiers,
 }
 
 struct PageCanvasWidget {
@@ -82,6 +191,103 @@ struct PageCanvasWidget {
     rendered: Option<Rendered>,
     engine: LayoutEngine,
     size: Size,
+    interaction: Option<Interaction>,
+    pointer: PointerState,
+}
+
+impl PageCanvasWidget {
+    /// The rendering of the page now shown, if it's been laid out.
+    fn live(&self) -> Option<&Rendered> {
+        let current = self.current.borrow();
+        self.rendered
+            .as_ref()
+            .filter(|rendered| Rc::ptr_eq(&rendered.page, &current))
+    }
+
+    /// The scroll offset, or 0 for a canvas that isn't interactive.
+    fn offset(&self) -> f64 {
+        self.interaction.map_or(0.0, |i| i.offset.get())
+    }
+
+    /// Hit-tests the page at `point` and updates what's hovered: the
+    /// element state, the hovered link and the cursor. Returns the link
+    /// under the point.
+    fn pointer_at(&mut self, point: Point) -> Option<NodeId> {
+        self.pointer.viewport = Some(Point::new(point.x, point.y - self.offset()));
+        self.pointer.tested = Some(point);
+        let rendered = self.live()?;
+        let document = &rendered.page.document;
+        let hit = rendered.layout.hit_test(point.x as f32, point.y as f32);
+        let node = hit.map(|hit| hit.node);
+        let link = node.and_then(|node| link_at(document, node));
+        if let Some(interaction) = self.interaction {
+            let url = link.and_then(|link| link_url(document, link));
+            set_if_changed(interaction.hovered_link, url);
+            let cursor = match node.and_then(|node| rendered.styles().get(node)) {
+                Some(style) if style.cursor != Cursor::Auto => style.cursor,
+                _ if hit.is_some_and(|hit| hit.text_offset.is_some()) => Cursor::Text,
+                _ => Cursor::Default,
+            };
+            set_if_changed(interaction.cursor, cursor);
+        }
+        self.set_elements(ElementState {
+            hovered: node,
+            ..self.pointer.elements
+        });
+        link
+    }
+
+    /// Forgets the pointer, as when it leaves the page.
+    fn pointer_left(&mut self) {
+        self.pointer.viewport = None;
+        self.pointer.tested = None;
+        if let Some(interaction) = self.interaction {
+            set_if_changed(interaction.hovered_link, None);
+            set_if_changed(interaction.cursor, Cursor::Auto);
+        }
+        self.set_elements(ElementState {
+            hovered: None,
+            ..self.pointer.elements
+        });
+    }
+
+    /// Changes the element state, redrawing (and so restyling) if that
+    /// could change how the page looks.
+    fn set_elements(&mut self, elements: ElementState) {
+        if elements == self.pointer.elements {
+            return;
+        }
+        self.pointer.elements = elements;
+        if self
+            .live()
+            .is_some_and(|r| r.page.styles.depends_on_element_state())
+        {
+            request_redraw();
+        }
+    }
+
+    /// Follows `link`, a link on the shown page.
+    fn follow(&self, link: NodeId, modifiers: Modifiers) {
+        let (Some(interaction), Some(rendered)) = (self.interaction, self.live()) else {
+            return;
+        };
+        let document = &rendered.page.document;
+        let Some(url) = link_url(document, link) else {
+            return;
+        };
+        if modifiers.command() {
+            interaction.navigator.open_background_tab(url);
+            return;
+        }
+        if let Some(fragment) = same_document_fragment(document, &url) {
+            // Scrolls without loading or adding to the history.
+            if let Some(y) = fragment_top(&rendered.layout, document, &fragment) {
+                interaction.offset.set(f64::from(y));
+            }
+            return;
+        }
+        interaction.navigator.navigate(url);
+    }
 }
 
 impl Widget for PageCanvasWidget {
@@ -92,20 +298,51 @@ impl Widget for PageCanvasWidget {
             800.0
         };
         let page = self.current.borrow().clone();
+        if self.pointer.page != Some(Rc::as_ptr(&page)) {
+            self.pointer = PointerState {
+                page: Some(Rc::as_ptr(&page)),
+                viewport: self.pointer.viewport,
+                ..PointerState::default()
+            };
+        }
+        let state = if page.styles.depends_on_element_state() {
+            self.pointer.elements
+        } else {
+            ElementState::default()
+        };
         let stale = self
             .rendered
             .as_ref()
-            .is_none_or(|r| !Rc::ptr_eq(&r.page, &page) || r.width != width);
+            .is_none_or(|r| !Rc::ptr_eq(&r.page, &page) || r.width != width || r.state != state);
         if stale {
+            // Restyling and laying out the whole page again for each hover
+            // change is simple but costs a full cascade and layout, which
+            // big pages will feel.
+            let restyled = (state != ElementState::default())
+                .then(|| compute_styles_with_state(&page.document, state));
+            let styles = restyled.as_ref().unwrap_or(&page.styles);
             let layout = self
                 .engine
-                .layout(&mut cx.font_cx, &page.document, &page.styles, width);
+                .layout(&mut cx.font_cx, &page.document, styles, width);
             self.rendered = Some(Rendered {
                 width,
                 height: layout.height,
                 list: DisplayList::build(&layout),
+                layout,
+                state,
+                restyled,
                 page,
             });
+        }
+        // The page moved under a still pointer, by scrolling or because a
+        // new page is showing: hover what's there now.
+        if let Some(viewport) = self.pointer.viewport
+            && self.pointer.press.is_none()
+        {
+            let point = Point::new(viewport.x, viewport.y + self.offset());
+            if self.pointer.tested != Some(point) {
+                self.pointer_at(point);
+            }
         }
         let height = self.rendered.as_ref().map_or(0.0, |r| f64::from(r.height));
         self.size = Size::new(f64::from(width), height.max(constraints.min.height));
@@ -129,6 +366,161 @@ impl Widget for PageCanvasWidget {
             .list
             .paint(cx.scene, cx.transform * Affine::translate(origin.to_vec2()));
     }
+
+    fn event(&mut self, _cx: &mut EventCx, event: &Event) {
+        match *event {
+            Event::PointerMove(point) => {
+                self.pointer_at(point);
+            }
+            Event::PointerLeave => self.pointer_left(),
+            Event::PointerDown {
+                position,
+                modifiers,
+                ..
+            } => {
+                let link = self.pointer_at(position);
+                self.pointer.press = Some(Press { link, modifiers });
+                self.set_elements(ElementState {
+                    active: self.pointer.elements.hovered,
+                    ..self.pointer.elements
+                });
+            }
+            Event::PointerUp(point) => {
+                let Some(press) = self.pointer.press.take() else {
+                    return;
+                };
+                self.set_elements(ElementState {
+                    active: None,
+                    ..self.pointer.elements
+                });
+                let link = self.pointer_at(point);
+                if let Some(link) = link
+                    && press.link == Some(link)
+                {
+                    self.follow(link, press.modifiers);
+                }
+            }
+            Event::Scroll { .. } | Event::KeyDown { .. } => {}
+        }
+    }
+
+    /// The page as a group labelled "Page", whose bounds show how far it's
+    /// scrolled.
+    fn semantics(&self, origin: Point) -> Option<Node> {
+        Some(Node::new(Role::Group, Rect::from_origin_size(origin, self.size)).label("Page"))
+    }
+}
+
+/// Sets `signal` to `value` unless it already holds it, so readers don't
+/// re-run for nothing.
+fn set_if_changed<T: PartialEq + 'static>(signal: Signal<T>, value: T) {
+    if signal.with(|current| *current != value) {
+        signal.set(value);
+    }
+}
+
+/// The link `node` is in: the nearest `<a>` or `<area>` with an `href`,
+/// from `node` up.
+fn link_at(document: &Document, node: NodeId) -> Option<NodeId> {
+    let mut current = Some(node);
+    while let Some(id) = current {
+        if let Some(element) = document.node(id).as_element()
+            && (element.is_html("a") || element.is_html("area"))
+            && element.attr("href").is_some()
+        {
+            return Some(id);
+        }
+        current = document.node(id).parent();
+    }
+    None
+}
+
+/// Where `link` goes: its `href` resolved against the document's base
+/// URL. `None` for `javascript:` URLs, which are ignored without
+/// scripting, and for hrefs that don't resolve.
+fn link_url(document: &Document, link: NodeId) -> Option<Url> {
+    let href = document.node(link).as_element()?.attr("href")?;
+    let href = href.trim_matches(|c: char| c.is_ascii_whitespace());
+    let url = document.resolve(href)?;
+    (url.scheme() != "javascript").then_some(url)
+}
+
+/// The fragment `url` points to, if it's the document's own URL apart
+/// from the fragment.
+fn same_document_fragment(document: &Document, url: &Url) -> Option<String> {
+    let fragment = url.fragment()?;
+    let mut here = document.url.clone()?;
+    here.set_fragment(None);
+    let mut there = url.clone();
+    there.set_fragment(None);
+    (here == there).then(|| fragment.to_owned())
+}
+
+/// Where the page scrolls to for `fragment`: the top for an empty one or
+/// `top`, or else the top of the box of the element with that id (or of
+/// the `<a>` with that name), or of the nearest element around it with a
+/// box of its own.
+fn fragment_top(layout: &PageLayout, document: &Document, fragment: &str) -> Option<f32> {
+    let decoded = percent_decode(fragment);
+    if decoded.is_empty() || decoded.eq_ignore_ascii_case("top") {
+        return Some(0.0);
+    }
+    let target = document.element_by_id(&decoded).or_else(|| {
+        document.descendants(NodeId::DOCUMENT).find(|&id| {
+            document
+                .node(id)
+                .as_element()
+                .is_some_and(|e| e.is_html("a") && e.attr("name") == Some(&decoded))
+        })
+    })?;
+    let mut current = Some(target);
+    while let Some(id) = current {
+        if let Some(top) = box_top(layout, id) {
+            return Some(top);
+        }
+        current = document.node(id).parent();
+    }
+    None
+}
+
+/// The top of `node`'s block box, or of the first piece of its inline
+/// box, if it has one that draws.
+fn box_top(layout: &PageLayout, node: NodeId) -> Option<f32> {
+    let root = layout.root.as_ref()?;
+    if root.node == Some(node) {
+        return Some(root.border_rect.y);
+    }
+    layout.fragments().find_map(|fragment| match fragment {
+        Fragment::Box(fragment) => (fragment.node == Some(node)).then_some(fragment.border_rect.y),
+        Fragment::Text(text) => text
+            .inlines
+            .iter()
+            .find(|inline| inline.node == node)
+            .and_then(|inline| inline.rects.first())
+            .map(|piece| piece.rect.y),
+        Fragment::Marker(_) => None,
+    })
+}
+
+/// `text` with `%xx` escapes decoded as UTF-8, as fragments are matched.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| char::from(b).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(hi), Some(lo)) = (hex(hi), hex(lo))
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -225,6 +617,7 @@ mod tests {
             "colors",
             "ua-defaults",
             "kitchen-sink",
+            "links",
         ] {
             let (pixels, width, height) = render(name);
             assert!(height > 300, "{name} is only {height}px tall");

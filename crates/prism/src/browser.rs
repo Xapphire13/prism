@@ -191,6 +191,14 @@ impl Browser {
 
     /// Opens a tab at the end of the list going to `to`, and shows it.
     pub fn open_tab(&mut self, to: impl Into<Typed>) -> TabId {
+        let id = self.open_background_tab(to);
+        self.selected = id;
+        id
+    }
+
+    /// Opens a tab at the end of the list going to `to`, leaving the
+    /// selected tab showing, as for a link opened in a new tab.
+    pub fn open_background_tab(&mut self, to: impl Into<Typed>) -> TabId {
         let Typed { url, https_guessed } = to.into();
         let id = TabId(self.next_tab);
         self.next_tab += 1;
@@ -204,7 +212,6 @@ impl Browser {
             page: Rc::new(Page::blank()),
             loading: None,
         });
-        self.selected = id;
         self.start(id, url, Target::Entry(0), https_guessed);
         id
     }
@@ -616,6 +623,18 @@ mod tests {
 
         browser.select(first);
         assert_eq!(current(&browser), "/a");
+    }
+
+    #[test]
+    fn background_tabs_load_without_being_shown() {
+        let mut browser = Browser::new(welcome());
+        let first = browser.selected();
+        let tab = browser.open_background_tab(url("x"));
+        assert_eq!(browser.selected(), first);
+        assert_eq!(browser.tabs().len(), 2);
+        let requests = browser.take_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].tab, tab);
     }
 
     #[test]
