@@ -12,6 +12,10 @@ pub struct Request {
     pub destination: Destination,
     /// The page that asked for it, sent as `Referer` over HTTP(S).
     pub referrer: Option<Url>,
+    /// Whether to try `http` if an `https` URL can't be reached securely:
+    /// for an address typed without a scheme, which was guessed as
+    /// `https`. See [`Request::http_fallback`].
+    pub http_fallback: bool,
 }
 
 impl Request {
@@ -21,6 +25,7 @@ impl Request {
             url,
             destination: Destination::Document,
             referrer: None,
+            http_fallback: false,
         }
     }
 
@@ -33,6 +38,16 @@ impl Request {
     /// Sets the page that asked for it.
     pub fn referrer(mut self, referrer: Url) -> Self {
         self.referrer = Some(referrer);
+        self
+    }
+
+    /// Sets whether to fetch the same address over `http` if the `https`
+    /// URL fails to connect or its TLS handshake fails, e.g. on an expired
+    /// or untrusted certificate. Only a failure before any redirect falls
+    /// back, and only once; timeouts, DNS failures and HTTP error statuses
+    /// don't. If `http` fails too, the `https` error is returned.
+    pub fn http_fallback(mut self, allow: bool) -> Self {
+        self.http_fallback = allow;
         self
     }
 }

@@ -51,7 +51,7 @@ fn main() {
             eprintln!("prism: {err}");
             std::process::exit(1);
         }),
-        None => address::welcome(),
+        None => address::welcome().into(),
     };
     // One for the whole app: windows share its connections, and later its
     // cookies and cache.

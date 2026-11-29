@@ -82,6 +82,13 @@ mod support {
                     let Ok(mut stream) = stream else { return };
                     let (handler, log) = (handler.clone(), log.clone());
                     std::thread::spawn(move || {
+                        // A TLS handshake gets a 400, as from a real HTTP
+                        // server spoken to over https.
+                        let mut first = [0];
+                        if stream.peek(&mut first).is_ok_and(|n| n == 1) && first[0] == 0x16 {
+                            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+                            return;
+                        }
                         let Some(request) = read_request(&mut stream) else {
                             return;
                         };
@@ -634,6 +641,15 @@ mod tls {
     /// A certificate authority's DER, and a server on 127.0.0.1 with a
     /// certificate for `localhost` it signed.
     fn start_server() -> (Vec<u8>, SocketAddr) {
+        start_server_answering("200 OK", &[])
+    }
+
+    /// As [`start_server`], answering every request with `status` and
+    /// `headers`.
+    pub(super) fn start_server_answering(
+        status: &'static str,
+        headers: &'static [(&'static str, &'static str)],
+    ) -> (Vec<u8>, SocketAddr) {
         let ca_key = KeyPair::generate().unwrap();
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -669,7 +685,7 @@ mod tls {
                     let connection = rustls::ServerConnection::new(config).unwrap();
                     let mut tls = rustls::StreamOwned::new(connection, stream);
                     if support::read_request(&mut tls).is_some() {
-                        respond(&mut tls, "200 OK", &[], b"secure");
+                        respond(&mut tls, status, headers, b"secure");
                     }
                     tls.conn.send_close_notify();
                     let _ = tls.flush();
@@ -677,6 +693,12 @@ mod tls {
             }
         });
         (ca.der().to_vec(), addr)
+    }
+
+    /// A TLS server whose certificate isn't trusted, for a fallback whose
+    /// http attempt fails too.
+    pub(super) fn start_server_for_fallback() -> (Vec<u8>, SocketAddr) {
+        start_server()
     }
 
     #[test]
@@ -733,5 +755,107 @@ mod network {
         let response = fetch(&fetcher(), url).unwrap();
         assert_eq!(response.redirects.len(), 3);
         assert_eq!(response.url.path(), "/get");
+    }
+}
+
+/// Trying `http` when a typed address's guessed `https` can't be reached.
+mod http_fallback {
+    use super::*;
+
+    /// `url` with its scheme swapped to `https`.
+    fn https(url: &Url) -> Url {
+        let mut url = url.clone();
+        url.set_scheme("https").unwrap();
+        url
+    }
+
+    #[test]
+    fn falls_back_when_the_handshake_fails() {
+        // A plain HTTP server can't complete a TLS handshake.
+        let server = Server::start(|_, stream| respond(stream, "200 OK", &[], b"plain"));
+        let http = server.url("/page");
+        let fetcher = fetcher();
+
+        let request = Request::new(https(&http)).http_fallback(true);
+        let response = block_on(fetcher.fetch(request)).unwrap();
+        assert_eq!(response.url, http);
+        assert_eq!(response.body, b"plain");
+        assert!(response.redirects.is_empty());
+
+        // Only when asked.
+        let result = block_on(fetcher.fetch(https(&http)));
+        assert!(matches!(result, Err(NetError::Tls(_))), "{result:?}");
+    }
+
+    #[test]
+    fn falls_back_when_https_is_refused() {
+        // Something listens on the port over http, so https and http share
+        // it: here, as with a site that only serves http on port 80.
+        let server = Server::start(|_, stream| respond(stream, "200 OK", &[], b"plain"));
+        let request = Request::new(https(&server.url("/"))).http_fallback(true);
+        assert_eq!(block_on(fetcher().fetch(request)).unwrap().body, b"plain");
+
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let nowhere = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
+        // Both fail: the https error is the one reported.
+        let result = block_on(fetcher().fetch(Request::new(nowhere).http_fallback(true)));
+        assert_eq!(
+            result,
+            Err(NetError::Connect(
+                "the server refused the connection".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn reports_the_https_error_when_http_fails_too() {
+        let (_, addr) = tls::start_server_for_fallback();
+        let url = Url::parse(&format!("https://localhost:{}/", addr.port())).unwrap();
+        let result = block_on(fetcher().fetch(Request::new(url).http_fallback(true)));
+        assert_eq!(
+            result,
+            Err(NetError::Tls(
+                "the certificate isn't from a trusted authority".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn error_statuses_and_redirect_targets_dont_fall_back() {
+        let (ca, missing) = tls::start_server_answering("404 Not Found", &[]);
+        let fetcher = Fetcher::new(Config {
+            extra_root_certs: vec![ca],
+            ..Config::default()
+        })
+        .unwrap();
+        let url = Url::parse(&format!("https://localhost:{}/", missing.port())).unwrap();
+        let response = block_on(fetcher.fetch(Request::new(url.clone()).http_fallback(true)));
+        let response = response.unwrap();
+        assert_eq!((response.status, response.url), (404, url));
+
+        // A trusted https page redirecting to an https address that can't
+        // handshake: the redirect target isn't retried over http.
+        let plain = Server::start(|_, stream| respond(stream, "200 OK", &[], b"plain"));
+        let target = https(&plain.url("/target"));
+        let location: &'static str = Box::leak(target.to_string().into_boxed_str());
+        let headers: &'static [(&'static str, &'static str)] =
+            Box::leak(vec![("Location", location)].into_boxed_slice());
+        let (ca, redirecting) = tls::start_server_answering("302 Found", headers);
+        let fetcher = Fetcher::new(Config {
+            extra_root_certs: vec![ca],
+            ..Config::default()
+        })
+        .unwrap();
+        let url = Url::parse(&format!("https://localhost:{}/", redirecting.port())).unwrap();
+        let result = block_on(fetcher.fetch(Request::new(url).http_fallback(true)));
+        assert!(matches!(result, Err(NetError::Tls(_))), "{result:?}");
+        assert!(
+            plain.seen().is_empty(),
+            "the target wasn't fetched over http"
+        );
     }
 }

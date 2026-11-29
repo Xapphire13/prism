@@ -11,7 +11,7 @@ use std::rc::Rc;
 use fernui::FocusHandle;
 use prism_net::Url;
 
-use crate::address;
+use crate::address::{self, Typed};
 use crate::page::Page;
 
 /// Identifies a tab for as long as it's open.
@@ -29,6 +29,9 @@ pub struct LoadRequest {
     pub tab: TabId,
     pub id: LoadId,
     pub url: Url,
+    /// Whether to try `http` if `https` can't be reached: only for a host
+    /// typed without a scheme, never for reloading, going back or forward.
+    pub http_fallback: bool,
 }
 
 /// How a load ended.
@@ -155,8 +158,8 @@ pub struct Browser {
 }
 
 impl Browser {
-    /// A browser with one tab going to `url`.
-    pub fn new(url: Url) -> Self {
+    /// A browser with one tab going to `to`.
+    pub fn new(to: impl Into<Typed>) -> Self {
         let mut browser = Self {
             tabs: Vec::new(),
             selected: TabId(0),
@@ -165,7 +168,7 @@ impl Browser {
             requests: Vec::new(),
             cancelled: Vec::new(),
         };
-        browser.open_tab(url);
+        browser.open_tab(to);
         browser
     }
 
@@ -186,8 +189,9 @@ impl Browser {
             .expect("the selected tab is always open")
     }
 
-    /// Opens a tab at the end of the list going to `url`, and shows it.
-    pub fn open_tab(&mut self, url: Url) -> TabId {
+    /// Opens a tab at the end of the list going to `to`, and shows it.
+    pub fn open_tab(&mut self, to: impl Into<Typed>) -> TabId {
+        let Typed { url, https_guessed } = to.into();
         let id = TabId(self.next_tab);
         self.next_tab += 1;
         self.tabs.push(Tab {
@@ -201,7 +205,7 @@ impl Browser {
             loading: None,
         });
         self.selected = id;
-        self.start(id, url, Target::Entry(0));
+        self.start(id, url, Target::Entry(0), https_guessed);
         id
     }
 
@@ -229,16 +233,17 @@ impl Browser {
         }
     }
 
-    /// Goes to `url` in the selected tab. Going to where the tab already
+    /// Goes to `to` in the selected tab. Going to where the tab already
     /// is reloads it instead of adding to its history.
-    pub fn navigate(&mut self, url: Url) {
+    pub fn navigate(&mut self, to: impl Into<Typed>) {
+        let Typed { url, https_guessed } = to.into();
         let tab = self.selected_tab();
         let target = if *tab.url() == url {
             Target::Entry(tab.history.index)
         } else {
             Target::New
         };
-        self.start(self.selected, url, target);
+        self.start(self.selected, url, target, https_guessed);
     }
 
     pub fn back(&mut self) {
@@ -257,7 +262,8 @@ impl Browser {
         let history = &self.selected_tab().history;
         if let Some(index) = entry(history) {
             let url = history.entries[index].clone();
-            self.start(self.selected, url, Target::Entry(index));
+            // The entry's URL is where it ended up, so never guessed.
+            self.start(self.selected, url, Target::Entry(index), false);
         }
     }
 
@@ -270,8 +276,8 @@ impl Browser {
 
     /// Starts loading `url` in tab `id`, cancelling any load already going.
     /// The shell's own pages show at once; others are queued for the
-    /// navigator.
-    fn start(&mut self, id: TabId, url: Url, target: Target) {
+    /// navigator, with `http_fallback` if `https` was guessed.
+    fn start(&mut self, id: TabId, url: Url, target: Target, http_fallback: bool) {
         let load = LoadId(self.next_load);
         self.next_load += 1;
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
@@ -294,6 +300,7 @@ impl Browser {
             tab: id,
             id: load,
             url,
+            http_fallback,
         });
     }
 
@@ -379,6 +386,53 @@ mod tests {
 
     fn current(browser: &Browser) -> &str {
         browser.selected_tab().url().path()
+    }
+
+    fn guessed(name: &str) -> Typed {
+        Typed {
+            url: url(name),
+            https_guessed: true,
+        }
+    }
+
+    fn fallback_allowed(browser: &mut Browser) -> bool {
+        let requests = browser.take_requests();
+        let [request] = requests.as_slice() else {
+            panic!("expected one request, got {requests:?}");
+        };
+        request.http_fallback
+    }
+
+    #[test]
+    fn only_typed_hosts_may_fall_back_to_http() {
+        let mut browser = Browser::new(guessed("first"));
+        assert!(fallback_allowed(&mut browser), "a new tab's typed host");
+        browser.navigate(guessed("a"));
+        assert!(fallback_allowed(&mut browser));
+        browser.navigate(url("a"));
+        assert!(!fallback_allowed(&mut browser), "a URL with its scheme");
+        browser.open_tab(guessed("b"));
+        assert!(fallback_allowed(&mut browser));
+        browser.open_tab(url("c"));
+        assert!(!fallback_allowed(&mut browser));
+    }
+
+    #[test]
+    fn reloading_and_history_never_fall_back() {
+        let mut browser = Browser::new(welcome());
+        browser.navigate(guessed("a"));
+        arrive(&mut browser, "A", None);
+        browser.navigate(guessed("b"));
+        arrive(&mut browser, "B", None);
+        browser.reload();
+        assert!(!fallback_allowed(&mut browser));
+        browser.back();
+        assert!(!fallback_allowed(&mut browser));
+        browser.stop();
+        browser.back();
+        arrive(&mut browser, "A", None);
+        browser.forward();
+        assert!(!fallback_allowed(&mut browser));
     }
 
     #[test]

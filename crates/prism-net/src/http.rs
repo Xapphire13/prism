@@ -31,14 +31,55 @@ pub(crate) fn client(config: &Config) -> Result<reqwest::Client, NetError> {
         .map_err(|err| NetError::Tls(chain(&err)))
 }
 
-/// Fetches `request`, following up to `config.max_redirects` redirects.
+/// Fetches `request`, following up to `config.max_redirects` redirects,
+/// and trying `http` if it asks for that and `https` can't be reached.
 pub(crate) async fn fetch(
     client: &reqwest::Client,
     config: &Config,
     request: &Request,
     progress: &ProgressState,
 ) -> Result<Response, NetError> {
-    let mut url = request.url.clone();
+    let failure = match follow(client, config, request, &request.url, progress).await {
+        Ok(response) => return Ok(response),
+        Err(failure) => failure,
+    };
+    let unreachable = matches!(failure.error, NetError::Connect(_) | NetError::Tls(_));
+    if !(request.http_fallback
+        && request.url.scheme() == "https"
+        && failure.before_redirects
+        && unreachable)
+    {
+        return Err(failure.error);
+    }
+    let mut http = request.url.clone();
+    http.set_scheme("http")
+        .expect("https URLs can become http URLs");
+    // Progress starts again for the second attempt.
+    progress.set(0, None);
+    follow(client, config, request, &http, progress)
+        .await
+        .map_err(|_| failure.error)
+}
+
+/// Why a fetch failed, and whether it failed before any redirect.
+struct Failure {
+    error: NetError,
+    before_redirects: bool,
+}
+
+/// Fetches `url` for `request`, following redirects.
+async fn follow(
+    client: &reqwest::Client,
+    config: &Config,
+    request: &Request,
+    start: &Url,
+    progress: &ProgressState,
+) -> Result<Response, Failure> {
+    let fail = |error, redirects: &Vec<Url>| Failure {
+        error,
+        before_redirects: redirects.is_empty(),
+    };
+    let mut url = start.clone();
     let mut method = Method::GET;
     let mut redirects: Vec<Url> = Vec::new();
     loop {
@@ -48,19 +89,33 @@ pub(crate) async fn fetch(
         if let Some(referrer) = request.referrer.as_ref().and_then(referrer_header) {
             builder = builder.header(REFERER, referrer);
         }
-        let response = builder.send().await.map_err(|err| map_error(&err))?;
-        let Some(next) = redirect_target(&url, &response)? else {
-            return read(response, url, redirects, config, progress).await;
+        let response = match builder.send().await {
+            Ok(response) => response,
+            Err(err) => return Err(fail(map_error(&err), &redirects)),
+        };
+        let next = match redirect_target(&url, &response) {
+            Ok(Some(next)) => next,
+            Ok(None) => {
+                let before_redirects = redirects.is_empty();
+                return read(response, url, redirects, config, progress)
+                    .await
+                    .map_err(|error| Failure {
+                        error,
+                        before_redirects,
+                    });
+            }
+            Err(error) => return Err(fail(error, &redirects)),
         };
         if redirects.len() >= config.max_redirects {
-            return Err(NetError::TooManyRedirects);
+            return Err(fail(NetError::TooManyRedirects, &redirects));
         }
         if !matches!(next.scheme(), "http" | "https") {
-            return Err(NetError::UnsupportedScheme(next.scheme().to_owned()));
+            let scheme = next.scheme().to_owned();
+            return Err(fail(NetError::UnsupportedScheme(scheme), &redirects));
         }
         let visited = |u: &Url| without_fragment(u) == without_fragment(&next);
         if visited(&url) || redirects.iter().any(visited) {
-            return Err(NetError::RedirectLoop);
+            return Err(fail(NetError::RedirectLoop, &redirects));
         }
         method = redirect_method(response.status(), method);
         redirects.push(std::mem::replace(&mut url, next));
@@ -164,35 +219,100 @@ async fn read(
 }
 
 /// Sorts a client error into DNS, connect, TLS, timeout or I/O, by what's
-/// in its chain of causes.
+/// in its chain of causes, with a message a person can read.
 fn map_error(err: &reqwest::Error) -> NetError {
     if err.is_timeout() {
         return NetError::Timeout;
     }
+    let mut io_kind = None;
+    let mut innermost = err.to_string();
     let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(e) = cause {
         if let Some(tls) = e.downcast_ref::<rustls::Error>() {
-            return NetError::Tls(tls.to_string());
+            return NetError::Tls(describe_tls(tls));
         }
+        innermost = e.to_string();
         cause = match e.downcast_ref::<std::io::Error>() {
             Some(io) if io.kind() == std::io::ErrorKind::TimedOut => return NetError::Timeout,
             // An `io::Error`'s `source()` skips the error it wraps, which is
             // where rustls's errors are, so step into it instead.
-            Some(io) => io
-                .get_ref()
-                .map(|inner| inner as &(dyn std::error::Error + 'static)),
+            Some(io) => {
+                io_kind = Some(io.kind());
+                io.get_ref()
+                    .map(|inner| inner as &(dyn std::error::Error + 'static))
+            }
             None => e.source(),
         };
     }
-    let detail = chain(err);
-    if err.is_connect() {
-        if detail.contains("dns error") {
-            NetError::Dns(detail)
-        } else {
-            NetError::Connect(detail)
+    if !err.is_connect() {
+        return NetError::Io(chain(err));
+    }
+    if chain(err).contains("dns error") {
+        return NetError::Dns("no server has that name".to_owned());
+    }
+    use std::io::ErrorKind;
+    let reason = match io_kind {
+        Some(ErrorKind::ConnectionRefused) => "the server refused the connection",
+        Some(ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => {
+            "the connection was reset"
         }
-    } else {
-        NetError::Io(detail)
+        Some(ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable) => {
+            "the server can't be reached"
+        }
+        Some(ErrorKind::NetworkDown) => "the network is down",
+        _ => return NetError::Connect(innermost),
+    };
+    NetError::Connect(reason.to_owned())
+}
+
+/// Why a TLS handshake failed, in words.
+fn describe_tls(err: &rustls::Error) -> String {
+    use rustls::Error;
+    let reason = match err {
+        Error::InvalidCertificate(cert) => return describe_certificate(cert),
+        Error::NoCertificatesPresented => "the server sent no certificate",
+        Error::InvalidMessage(_)
+        | Error::InappropriateMessage { .. }
+        | Error::InappropriateHandshakeMessage { .. }
+        | Error::DecryptError => "the server didn't answer with a secure connection",
+        Error::AlertReceived(_) => "the server refused the secure connection",
+        Error::PeerIncompatible(_) => "the server's security settings aren't supported",
+        other => return other.to_string(),
+    };
+    reason.to_owned()
+}
+
+/// What's wrong with a server's certificate, in words.
+fn describe_certificate(err: &rustls::CertificateError) -> String {
+    use rustls::CertificateError as E;
+    let reason = match err {
+        E::Expired | E::ExpiredContext { .. } => "the certificate has expired",
+        E::NotValidYet | E::NotValidYetContext { .. } => "the certificate isn't valid yet",
+        E::UnknownIssuer => "the certificate isn't from a trusted authority",
+        E::NotValidForName | E::NotValidForNameContext { .. } => {
+            "the certificate is for a different site"
+        }
+        E::Revoked => "the certificate has been revoked",
+        E::BadSignature
+        | E::UnsupportedSignatureAlgorithmContext { .. }
+        | E::UnsupportedSignatureAlgorithmForPublicKeyContext { .. } => {
+            "the certificate's signature can't be checked"
+        }
+        // The system's verifier explains itself, with a status code on
+        // the end, e.g. `“example.com” certificate is expired: -67818`.
+        E::Other(other) => return without_status_code(&other.to_string()),
+        _ => "the certificate isn't valid",
+    };
+    reason.to_owned()
+}
+
+/// `message` without a trailing `: <number>`.
+fn without_status_code(message: &str) -> String {
+    match message.rsplit_once(": ") {
+        Some((text, code)) if code.trim_start_matches('-').parse::<i64>().is_ok() => {
+            text.to_owned()
+        }
+        _ => message.to_owned(),
     }
 }
 
@@ -228,6 +348,23 @@ mod tests {
         assert_eq!(redirect_method(StatusCode::FOUND, Method::PUT), Method::PUT);
         let temporary = StatusCode::TEMPORARY_REDIRECT;
         assert_eq!(redirect_method(temporary, Method::POST), Method::POST);
+    }
+
+    #[test]
+    fn certificate_errors_read_as_words() {
+        use rustls::CertificateError;
+        let expired = rustls::Error::InvalidCertificate(CertificateError::Expired);
+        assert_eq!(describe_tls(&expired), "the certificate has expired");
+        let name = rustls::Error::InvalidCertificate(CertificateError::NotValidForName);
+        assert_eq!(
+            describe_tls(&name),
+            "the certificate is for a different site"
+        );
+        assert_eq!(
+            without_status_code("“www.cern.ch” certificate is expired: -67818"),
+            "“www.cern.ch” certificate is expired"
+        );
+        assert_eq!(without_status_code("a: b"), "a: b");
     }
 
     #[test]

@@ -8,8 +8,9 @@ use std::collections::HashMap;
 
 use fernui::TaskHandle;
 use fernui::prelude::*;
-use prism_net::{Fetcher, NetError, Url};
+use prism_net::{Fetcher, NetError, Request};
 
+use crate::address::Typed;
 use crate::browser::{Browser, LoadId, LoadOutcome, LoadRequest, TabId};
 use crate::page::Page;
 
@@ -32,10 +33,10 @@ struct Loads {
 }
 
 impl Navigator {
-    /// A browser with one tab going to `url`, fetching with `fetcher`.
-    pub fn new(fetcher: Fetcher, url: Url) -> Self {
+    /// A browser with one tab going to `to`, fetching with `fetcher`.
+    pub fn new(fetcher: Fetcher, to: impl Into<Typed>) -> Self {
         let navigator = Self {
-            browser: signal(Browser::new(url)),
+            browser: signal(Browser::new(to)),
             loads: signal(Loads {
                 fetcher,
                 tasks: HashMap::new(),
@@ -63,13 +64,13 @@ impl Navigator {
         }
     }
 
-    pub fn navigate(self, url: Url) {
-        self.update(|b| b.navigate(url));
+    pub fn navigate(self, to: impl Into<Typed>) {
+        self.update(|b| b.navigate(to));
     }
 
-    pub fn open_tab(self, url: Url) {
+    pub fn open_tab(self, to: impl Into<Typed>) {
         self.update(|b| {
-            b.open_tab(url);
+            b.open_tab(to);
         });
     }
 
@@ -104,9 +105,14 @@ impl Navigator {
 
     /// Fetches `request` and builds its page, then shows it.
     fn start(self, request: LoadRequest) {
-        let LoadRequest { id, url, .. } = request;
+        let LoadRequest {
+            id,
+            url,
+            http_fallback,
+            ..
+        } = request;
         let fetcher = self.loads.with(|loads| loads.fetcher.clone());
-        let fetch = fetcher.fetch(url.clone());
+        let fetch = fetcher.fetch(Request::new(url.clone()).http_fallback(http_fallback));
 
         let mut progress = fetch.progress();
         let progress_map = self.progress;

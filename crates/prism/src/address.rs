@@ -19,6 +19,24 @@ pub fn is_internal(url: &Url) -> bool {
     matches!(url.scheme(), "prism" | "about")
 }
 
+/// Where an address leads, and whether its scheme was guessed as `https`
+/// for a host typed without one, so `http` may be tried if `https` can't
+/// be reached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Typed {
+    pub url: Url,
+    pub https_guessed: bool,
+}
+
+impl From<Url> for Typed {
+    fn from(url: Url) -> Self {
+        Self {
+            url,
+            https_guessed: false,
+        }
+    }
+}
+
 /// The schemes Prism can open.
 const SCHEMES: [&str; 6] = ["http", "https", "file", "data", "about", "prism"];
 
@@ -30,7 +48,17 @@ const SCHEMES: [&str; 6] = ["http", "https", "file", "data", "about", "prism"];
 ///   `localhost:8000/x`), over `https`, or `http` for `localhost` and IP
 ///   addresses. Text that names a file in `cwd` is that file, and text
 ///   without a dot (or a port) is a path.
-pub fn parse(input: &str, cwd: &Path) -> Result<Url, String> {
+pub fn parse(input: &str, cwd: &Path) -> Result<Typed, String> {
+    let url = parse_url(input, cwd)?;
+    let https_guessed = url.scheme() == "https"
+        && !input
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("https:");
+    Ok(Typed { url, https_guessed })
+}
+
+fn parse_url(input: &str, cwd: &Path) -> Result<Url, String> {
     let input = input.trim();
     if input.is_empty() {
         return Err("Type an address or a file path".to_owned());
@@ -139,7 +167,23 @@ mod tests {
     use super::*;
 
     fn parse(input: &str) -> Result<String, String> {
-        super::parse(input, Path::new("/work")).map(String::from)
+        super::parse(input, Path::new("/work")).map(|typed| String::from(typed.url))
+    }
+
+    #[test]
+    fn only_hosts_typed_without_a_scheme_guess_https() {
+        let guessed = |input| {
+            super::parse(input, Path::new("/work"))
+                .unwrap()
+                .https_guessed
+        };
+        assert!(guessed("example.com"));
+        assert!(guessed("example.com:8443/x"));
+        assert!(!guessed("https://example.com"));
+        assert!(!guessed("HTTPS://example.com"));
+        assert!(!guessed("http://example.com"));
+        assert!(!guessed("localhost:8000"), "local hosts get http");
+        assert!(!guessed("/a/b.html"));
     }
 
     #[test]
@@ -209,9 +253,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("prism-address-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.html"), "").unwrap();
-        let url = super::parse("index.html", &dir).unwrap();
+        let url = super::parse("index.html", &dir).unwrap().url;
         assert_eq!(url.scheme(), "file");
-        assert_eq!(super::parse("other.html", &dir).unwrap().scheme(), "https");
+        assert_eq!(
+            super::parse("other.html", &dir).unwrap().url.scheme(),
+            "https"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -62,9 +62,9 @@ fn tab_address_field(navigator: Navigator, id: TabId, page_focus: FocusHandle) -
     let submit = move || {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         match address.with(|a| address::parse(a, &cwd)) {
-            Ok(url) => {
+            Ok(typed) => {
                 error.set(None);
-                navigator.navigate(url);
+                navigator.navigate(typed);
                 // Show it as the tab now does, e.g. a relative path made
                 // absolute.
                 revert();
@@ -97,11 +97,19 @@ fn tab_address_field(navigator: Navigator, id: TabId, page_focus: FocusHandle) -
         })
     };
     let icon = |icon: lucide::Icon| icon.color(ThemeColor::SecondaryText).size(14.0, 14.0);
-    let icon =
-        show(move || kind() == Kind::Secure, move || icon(lucide::lock())).otherwise(move || {
-            show(move || kind() == Kind::Web, move || icon(lucide::globe()))
-                .otherwise(move || icon(lucide::file_text()))
-        });
+    // A lock for https, and a globe, labelled "Not secure", for plain http,
+    // e.g. after falling back from https.
+    let icon = show(
+        move || kind() == Kind::Secure,
+        move || icon(lucide::lock().label("Secure connection")),
+    )
+    .otherwise(move || {
+        show(
+            move || kind() == Kind::Web,
+            move || icon(lucide::globe().label("Not secure")),
+        )
+        .otherwise(move || icon(lucide::file_text()))
+    });
 
     let active = fernui::window_is_active();
     let field = hstack((icon, input.fill_width()))

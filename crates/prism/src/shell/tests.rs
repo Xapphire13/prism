@@ -11,7 +11,7 @@ use fernui::{Key, Modifiers, Node, Role, Snapshot};
 use prism_net::{Config, Fetcher, Url};
 
 use super::*;
-use crate::address::{WELCOME, welcome};
+use crate::address::{Typed, WELCOME, welcome};
 use crate::browser::Browser;
 
 /// Points in the 1280 × 800 window, in logical coordinates.
@@ -636,4 +636,80 @@ fn typing_in_the_address_field_leaves_the_page_scrolled_where_it_was() {
             "the page moved after {c:?}"
         );
     }
+}
+
+/// The address `https://<addr>/page`, as typed without a scheme.
+fn guessed_https(addr: &str) -> Typed {
+    Typed {
+        url: Url::parse(&format!("https://{addr}/page")).unwrap(),
+        https_guessed: true,
+    }
+}
+
+/// A plain HTTP server, which turns away TLS handshakes as real ones do.
+fn http_only_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut first = [0];
+                if stream.peek(&mut first).is_ok_and(|n| n == 1) && first[0] == 0x16 {
+                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+                    return;
+                }
+                let mut head = Vec::new();
+                let mut byte = [0];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                respond(&mut stream, "200 OK", "", "<title>Plain</title>");
+            });
+        }
+    });
+    addr
+}
+
+#[test]
+fn a_typed_host_falls_back_to_http_when_https_fails() {
+    let addr = http_only_server();
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    navigator.navigate(guessed_https(&addr));
+    settle(&mut window);
+    let http = format!("http://{addr}/page");
+    navigator.browser.with(|b| {
+        let tab = b.selected_tab();
+        assert!(!tab.page().failed);
+        assert_eq!(tab.title(), "Plain");
+        assert_eq!(tab.url().as_str(), http);
+    });
+    assert_eq!(address(&window), http);
+    assert!(has_label(&window, "Not secure"));
+    assert!(!has_label(&window, "Secure connection"));
+
+    // Reloading the http page stays on http.
+    key(&mut window, "r");
+    settle(&mut window);
+    assert_eq!(selected(navigator, |t| t.url().to_string()), http);
+}
+
+#[test]
+fn an_explicit_https_address_doesnt_fall_back() {
+    let addr = http_only_server();
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    let https = format!("https://{addr}/page");
+    go(&mut window, &https);
+    settle(&mut window);
+    navigator.browser.with(|b| {
+        let tab = b.selected_tab();
+        assert!(tab.page().failed);
+        assert_eq!(tab.url().as_str(), https);
+    });
+    assert!(has_label(&window, "Secure connection"));
 }
