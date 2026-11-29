@@ -3,10 +3,18 @@
 //! Nodes live in one arena owned by the [`Document`] and refer to each other
 //! by [`NodeId`], so the tree has no reference counting or interior
 //! mutability.
+//!
+//! [`decode_html`] turns a fetched document's bytes into the text to parse,
+//! choosing its character encoding as browsers do.
 
+mod decode;
 mod parse;
 
+pub use encoding_rs::Encoding;
 pub use html5ever::{LocalName, Namespace, QualName, local_name, ns};
+pub use url::Url;
+
+pub use self::decode::decode_html;
 
 /// Identifies a node within its [`Document`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -155,6 +163,10 @@ pub enum QuirksMode {
 pub struct Document {
     nodes: Vec<Node>,
     pub quirks_mode: QuirksMode,
+    /// Where the document came from, after any redirects; `None` for one
+    /// made from a string. Set it after parsing. It's the base for the
+    /// document's relative URLs unless a `<base href>` says otherwise.
+    pub url: Option<Url>,
 }
 
 impl Default for Document {
@@ -169,6 +181,39 @@ impl Document {
         Self {
             nodes: vec![Node::new(NodeData::Document)],
             quirks_mode: QuirksMode::default(),
+            url: None,
+        }
+    }
+
+    /// The URL the document's relative URLs resolve against: the first
+    /// `<base>` element with an `href`, resolved against the document's
+    /// [`url`](Self::url), or the document's URL without one. `None` if
+    /// there's neither.
+    pub fn base_url(&self) -> Option<Url> {
+        let href = self.descendants(NodeId::DOCUMENT).find_map(|id| {
+            let element = self.node(id).as_element()?;
+            element.is_html("base").then(|| element.attr("href"))?
+        });
+        if let Some(href) = href {
+            let base = match &self.url {
+                Some(url) => url.join(href),
+                None => Url::parse(href),
+            };
+            // An unusable `href` leaves the document's URL as the base.
+            if let Ok(base) = base {
+                return Some(base);
+            }
+        }
+        self.url.clone()
+    }
+
+    /// Resolves `href`, e.g. a link's or a stylesheet's, against the
+    /// document's [base URL](Self::base_url). An absolute `href` resolves
+    /// to itself even without a base. `None` if it isn't a valid URL.
+    pub fn resolve(&self, href: &str) -> Option<Url> {
+        match self.base_url() {
+            Some(base) => base.join(href).ok(),
+            None => Url::parse(href).ok(),
         }
     }
 

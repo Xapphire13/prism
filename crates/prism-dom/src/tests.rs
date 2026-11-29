@@ -88,3 +88,84 @@ fn descendants_stop_at_the_subtree() {
     assert_eq!(document.text_content(div), "a");
     assert_eq!(document.descendants(div).count(), 3);
 }
+
+fn document_at(html: &str, url: Option<&str>) -> Document {
+    let mut document = Document::parse_html(html);
+    document.url = url.map(|u| Url::parse(u).unwrap());
+    document
+}
+
+#[test]
+fn the_base_url_is_the_documents_without_a_base_element() {
+    let document = document_at("<p>hi", Some("https://example.com/a/page.html"));
+    assert_eq!(document.base_url(), document.url);
+    let resolve = |href| document.resolve(href).map(String::from);
+    assert_eq!(
+        resolve("style.css").as_deref(),
+        Some("https://example.com/a/style.css")
+    );
+    assert_eq!(resolve("/top").as_deref(), Some("https://example.com/top"));
+    assert_eq!(
+        resolve("//cdn.example/x").as_deref(),
+        Some("https://cdn.example/x")
+    );
+    assert_eq!(
+        resolve("#frag").as_deref(),
+        Some("https://example.com/a/page.html#frag")
+    );
+    assert_eq!(
+        resolve("https://other.test/").as_deref(),
+        Some("https://other.test/")
+    );
+}
+
+#[test]
+fn the_first_base_element_with_an_href_sets_the_base_url() {
+    let html = "<base target=_blank><base href=../static/><base href=/ignored/><p>hi";
+    let document = document_at(html, Some("https://example.com/a/b/page.html"));
+    assert_eq!(
+        document.base_url().map(String::from).as_deref(),
+        Some("https://example.com/a/static/")
+    );
+    assert_eq!(
+        document.resolve("img.png").map(String::from).as_deref(),
+        Some("https://example.com/a/static/img.png")
+    );
+}
+
+#[test]
+fn file_documents_resolve_relative_to_their_folder() {
+    let document = document_at("<p>hi", Some("file:///pages/test%20page.html"));
+    assert_eq!(
+        document.resolve("style.css").map(String::from).as_deref(),
+        Some("file:///pages/style.css")
+    );
+}
+
+#[test]
+fn without_a_url_only_absolute_urls_resolve() {
+    let document = Document::parse_html("<p>hi");
+    assert_eq!(document.base_url(), None);
+    assert_eq!(document.resolve("style.css"), None);
+    assert_eq!(
+        document
+            .resolve("https://example.com/")
+            .map(String::from)
+            .as_deref(),
+        Some("https://example.com/")
+    );
+    // An absolute <base href> works without a document URL; a relative one
+    // can't be resolved, so there's still no base.
+    let absolute = Document::parse_html("<base href=https://example.com/x/>");
+    assert_eq!(
+        absolute.resolve("y").map(String::from).as_deref(),
+        Some("https://example.com/x/y")
+    );
+    assert_eq!(Document::parse_html("<base href=x/>").base_url(), None);
+}
+
+#[test]
+fn an_unusable_base_href_falls_back_to_the_document_url() {
+    let document = document_at("<base href='http://[bad'>", Some("https://example.com/p"));
+    assert_eq!(document.base_url(), document.url);
+}
