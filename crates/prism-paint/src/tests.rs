@@ -108,3 +108,54 @@ fn paints_every_decoration_style() {
         list.paint(&mut Scene::new(), Affine::IDENTITY);
     }
 }
+
+#[test]
+fn item_bounds_cover_what_they_draw() {
+    let list = list("<p style='font: 20px/30px sans-serif; margin: 0'><u>tall</u>");
+    let glyphs = list
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Glyphs(run) => Some(run),
+            _ => None,
+        })
+        .unwrap();
+    // The first glyph's origin, on the baseline, and an em above and
+    // below it.
+    let first = glyphs.glyphs[0];
+    assert!(glyphs.bounds.x <= first.x && glyphs.bounds.y <= first.y - 15.0);
+    assert!(glyphs.bounds.bottom() >= first.y + 4.0);
+    for item in &list.items {
+        if let DisplayItem::TextDecoration { rect, .. } = item {
+            let bounds = item.bounds();
+            assert!(bounds.y < rect.y && bounds.bottom() > rect.bottom());
+        }
+    }
+}
+
+#[test]
+fn painting_within_an_area_leaves_out_what_falls_outside_it() {
+    let html = (0..100)
+        .map(|i| format!("<p style='margin: 0; height: 100px; background: red'>{i}</p>"))
+        .collect::<String>();
+    let list = list(&format!("<body style='margin: 0'>{html}"));
+    let in_view = |area: Rect| {
+        list.items
+            .iter()
+            .filter(|item| overlaps(item.bounds(), area))
+            .count()
+    };
+    // A viewport over paragraphs 50 and 51: their backgrounds and glyphs,
+    // and whatever of the neighbours' glyph bounds reaches in.
+    let visible = Rect::new(0.0, 5010.0, 400.0, 150.0);
+    let count = in_view(visible);
+    assert!((4..=8).contains(&count), "{count} items in view");
+    assert!(list.items.len() > 150);
+
+    let mut all = Scene::new();
+    list.paint(&mut all, Affine::IDENTITY);
+    let mut some = Scene::new();
+    list.paint_within(&mut some, Affine::IDENTITY, visible);
+    assert!(some.encoding().n_paths * 10 < all.encoding().n_paths);
+    assert!(some.encoding().n_paths > 0);
+}

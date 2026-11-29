@@ -68,6 +68,39 @@ pub struct GlyphRun {
     pub skew: Option<f32>,
     pub color: Color,
     pub glyphs: Vec<vello::Glyph>,
+    /// A rectangle the glyphs' outlines fall within, on the page: the
+    /// glyphs' origins, widened by the font size on every side, which
+    /// covers ascenders, descenders and an oblique slant.
+    pub bounds: Rect,
+}
+
+impl DisplayItem {
+    /// A rectangle everything the item draws falls within, on the page.
+    pub fn bounds(&self) -> Rect {
+        match self {
+            Self::FillRect { rect, .. } | Self::Border { rect, .. } => *rect,
+            Self::Glyphs(run) => run.bounds,
+            // A double line's second line and a wavy line's swing reach
+            // past the rect by a few thicknesses at most.
+            Self::TextDecoration { rect, .. } => outset(*rect, rect.height * 3.0),
+            Self::Ellipse { rect, stroke, .. } => outset(*rect, stroke.unwrap_or(0.0)),
+        }
+    }
+}
+
+/// `rect` grown by `by` on every side.
+fn outset(rect: Rect, by: f32) -> Rect {
+    Rect::new(
+        rect.x - by,
+        rect.y - by,
+        rect.width + by * 2.0,
+        rect.height + by * 2.0,
+    )
+}
+
+/// Whether `a` and `b` overlap, or touch.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x <= b.right() && b.x <= a.right() && a.y <= b.bottom() && b.y <= a.bottom()
 }
 
 impl DisplayList {
@@ -198,9 +231,31 @@ impl DisplayList {
         (x, y): (f32, f32),
     ) {
         let run = glyph_run.run();
+        let glyphs: Vec<vello::Glyph> = glyph_run
+            .positioned_glyphs()
+            .map(|g| vello::Glyph {
+                id: g.id,
+                x: g.x + x,
+                y: g.y + y,
+            })
+            .collect();
+        let font_size = run.font_size();
+        let (mut left, mut top) = (f32::INFINITY, f32::INFINITY);
+        let (mut right, mut bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for glyph in &glyphs {
+            left = left.min(glyph.x);
+            right = right.max(glyph.x);
+            top = top.min(glyph.y);
+            bottom = bottom.max(glyph.y);
+        }
+        let bounds = if glyphs.is_empty() {
+            Rect::default()
+        } else {
+            outset(Rect::new(left, top, right - left, bottom - top), font_size)
+        };
         self.items.push(DisplayItem::Glyphs(GlyphRun {
             font: run.font().clone(),
-            font_size: run.font_size(),
+            font_size,
             coords: run
                 .normalized_coords()
                 .iter()
@@ -208,21 +263,37 @@ impl DisplayList {
                 .collect(),
             skew: run.synthesis().skew(),
             color,
-            glyphs: glyph_run
-                .positioned_glyphs()
-                .map(|g| vello::Glyph {
-                    id: g.id,
-                    x: g.x + x,
-                    y: g.y + y,
-                })
-                .collect(),
+            glyphs,
+            bounds,
         }));
     }
 
     /// Paints the list into `scene`; `transform` maps page px to the
     /// scene, e.g. a scroll offset and the display's scale.
+    ///
+    /// Everything is encoded, however far off screen; a long page can hold
+    /// more than Vello's GPU buffers take in one frame, which then draws
+    /// nothing at all. Viewers showing part of a page use
+    /// [`paint_within`](Self::paint_within).
     pub fn paint(&self, scene: &mut Scene, transform: Affine) {
-        for item in &self.items {
+        self.paint_items(scene, transform, |_| true);
+    }
+
+    /// Like [`paint`](Self::paint), but leaves out items that fall wholly
+    /// outside `area`, a rectangle in page px such as the part of the page
+    /// in view, so a frame's work follows what's visible rather than the
+    /// page's length.
+    pub fn paint_within(&self, scene: &mut Scene, transform: Affine, area: Rect) {
+        self.paint_items(scene, transform, |item| overlaps(item.bounds(), area));
+    }
+
+    fn paint_items(
+        &self,
+        scene: &mut Scene,
+        transform: Affine,
+        wanted: impl Fn(&DisplayItem) -> bool,
+    ) {
+        for item in self.items.iter().filter(|item| wanted(item)) {
             match item {
                 DisplayItem::FillRect { rect, color } => {
                     scene.fill(

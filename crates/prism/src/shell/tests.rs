@@ -949,3 +949,41 @@ fn the_page_asks_for_a_cursor() {
     window.leave_window();
     assert_eq!(interaction.cursor.get(), Cursor::Auto);
 }
+
+/// How many of `pixels` are dark, as text is.
+fn dark_pixels(pixels: &[u8]) -> usize {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[..3].iter().all(|&c| c < 100))
+        .count()
+}
+
+#[test]
+fn a_very_long_page_draws_and_scrolls() {
+    // Hundreds of thousands of glyphs: far more than Vello's buffers take
+    // in one frame, which then draws nothing at all, unless only the part
+    // in view is painted.
+    let words = "snooker cue ball table cushion pocket break frame ".repeat(6);
+    let paragraphs = (0..3000)
+        .map(|i| format!("<p>{i} {words}</p>"))
+        .collect::<String>();
+    let page = TempPage::new(
+        "very-long",
+        &format!("<title>Very long</title>{paragraphs}"),
+    );
+    let mut window = window(navigator(page.url()));
+    settle(&mut window);
+    let top = page_pixels(&mut window);
+    assert!(dark_pixels(&top) > 10_000, "the top of the page drew");
+
+    for _ in 0..40 {
+        window.scroll(700.0, 400.0, 2000.0);
+    }
+    window.frame();
+    let scrolled = page_pixels(&mut window);
+    assert!(page_bounds(&window).y0 < -70_000.0, "the page scrolled far");
+    assert!(scrolled != top);
+    assert!(dark_pixels(&scrolled) > 10_000, "the scrolled page drew");
+}

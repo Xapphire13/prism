@@ -136,6 +136,7 @@ impl<F: Fn() -> Rc<Page> + 'static> View for PageCanvas<F> {
             rendered: None,
             engine: LayoutEngine::new(),
             size: Size::ZERO,
+            viewport_height: 0.0,
             interaction: self.interaction,
             pointer: PointerState::default(),
         })
@@ -191,6 +192,9 @@ struct PageCanvasWidget {
     rendered: Option<Rendered>,
     engine: LayoutEngine,
     size: Size,
+    /// The height of the scroll view's viewport, which it offers as the
+    /// canvas's least height; 0 if it offers none.
+    viewport_height: f64,
     interaction: Option<Interaction>,
     pointer: PointerState,
 }
@@ -345,6 +349,7 @@ impl Widget for PageCanvasWidget {
             }
         }
         let height = self.rendered.as_ref().map_or(0.0, |r| f64::from(r.height));
+        self.viewport_height = constraints.min.height;
         self.size = Size::new(f64::from(width), height.max(constraints.min.height));
         self.size
     }
@@ -362,9 +367,21 @@ impl Widget for PageCanvasWidget {
             cx.scene
                 .fill(Fill::NonZero, cx.transform, background, None, &canvas);
         }
-        rendered
-            .list
-            .paint(cx.scene, cx.transform * Affine::translate(origin.to_vec2()));
+        // Only what's in view is painted: a long page's whole display list
+        // can be more than Vello takes in a frame, which then draws
+        // nothing.
+        let transform = cx.transform * Affine::translate(origin.to_vec2());
+        if self.viewport_height > 0.0 {
+            let visible = prism_layout::Rect::new(
+                0.0,
+                self.offset() as f32,
+                self.size.width as f32,
+                self.viewport_height as f32,
+            );
+            rendered.list.paint_within(cx.scene, transform, visible);
+        } else {
+            rendered.list.paint(cx.scene, transform);
+        }
     }
 
     fn event(&mut self, _cx: &mut EventCx, event: &Event) {
