@@ -1,0 +1,241 @@
+//! The positioned fragment tree that layout produces, for painting and
+//! hit-testing.
+
+use parley::Layout;
+use prism_css::{BorderSide, Color, Edges};
+use prism_dom::NodeId;
+
+/// An axis-aligned rectangle in px, with y growing downwards.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn right(&self) -> f32 {
+        self.x + self.width
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.height
+    }
+
+    /// The rectangle moved by `(dx, dy)`.
+    pub fn translate(self, dx: f32, dy: f32) -> Self {
+        Self {
+            x: self.x + dx,
+            y: self.y + dy,
+            ..self
+        }
+    }
+
+    /// The rectangle shrunk by `insets` on each side, never below zero size.
+    pub fn inset(self, insets: Edges<f32>) -> Self {
+        Self {
+            x: self.x + insets.left,
+            y: self.y + insets.top,
+            width: (self.width - insets.left - insets.right).max(0.0),
+            height: (self.height - insets.top - insets.bottom).max(0.0),
+        }
+    }
+
+    /// Whether `(x, y)` is inside the rectangle.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+}
+
+/// The brush text is laid out with: its color, and the inline element it
+/// belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextBrush {
+    pub color: Color,
+    /// The innermost inline element around this text, as an index into the
+    /// laying out text fragment's spans, if any.
+    pub(crate) span: Option<u32>,
+}
+
+/// A laid-out page.
+#[derive(Debug, Default)]
+pub struct PageLayout {
+    /// The root element's box, or `None` if the document has nothing to show.
+    pub root: Option<BoxFragment>,
+    /// The width the page was laid out at.
+    pub width: f32,
+    /// The height of the content, including the root's margins.
+    pub height: f32,
+    /// The canvas background, from the root element or else the body, as
+    /// CSS propagates it. Transparent if neither has one; the viewer paints
+    /// its default (white) underneath.
+    pub canvas_background: Color,
+}
+
+impl PageLayout {
+    /// Every fragment in paint order: each box before its children.
+    pub fn fragments(&self) -> impl Iterator<Item = &Fragment> {
+        let mut stack: Vec<&Fragment> = Vec::new();
+        let root = self.root.as_ref();
+        let mut started = false;
+        std::iter::from_fn(move || {
+            if !started {
+                started = true;
+                if let Some(root) = root {
+                    stack.extend(root.children.iter().rev());
+                }
+            }
+            let next = stack.pop()?;
+            if let Fragment::Box(fragment) = next {
+                stack.extend(fragment.children.iter().rev());
+            }
+            Some(next)
+        })
+    }
+}
+
+/// A piece of positioned content.
+#[derive(Debug)]
+pub enum Fragment {
+    Box(BoxFragment),
+    Text(Box<TextFragment>),
+    Marker(MarkerFragment),
+}
+
+/// A block box, positioned on the page.
+#[derive(Debug)]
+pub struct BoxFragment {
+    /// The element that generated the box, or `None` for an anonymous box.
+    pub node: Option<NodeId>,
+    pub border_rect: Rect,
+    pub padding_rect: Rect,
+    pub content_rect: Rect,
+    pub background: Color,
+    /// Each side's border; widths match the gap between the border and
+    /// padding rects.
+    pub border: Edges<BorderSide>,
+    /// The box's content, in paint order.
+    pub children: Vec<Fragment>,
+}
+
+impl BoxFragment {
+    /// Moves the box and everything in it by `(dx, dy)`.
+    pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
+        self.border_rect = self.border_rect.translate(dx, dy);
+        self.padding_rect = self.padding_rect.translate(dx, dy);
+        self.content_rect = self.content_rect.translate(dx, dy);
+        for child in &mut self.children {
+            child.translate(dx, dy);
+        }
+    }
+
+    /// The baseline of the first line of text in the box, if it has any.
+    pub fn first_baseline(&self) -> Option<f32> {
+        self.children.iter().find_map(|child| match child {
+            Fragment::Box(fragment) => fragment.first_baseline(),
+            Fragment::Text(text) => text
+                .layout
+                .lines()
+                .next()
+                .map(|line| text.origin.1 + line.metrics().baseline),
+            Fragment::Marker(_) => None,
+        })
+    }
+}
+
+impl Fragment {
+    pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            Self::Box(fragment) => fragment.translate(dx, dy),
+            Self::Text(text) => {
+                text.origin = (text.origin.0 + dx, text.origin.1 + dy);
+                for inline in &mut text.inlines {
+                    for rect in &mut inline.rects {
+                        rect.rect = rect.rect.translate(dx, dy);
+                    }
+                }
+            }
+            Self::Marker(marker) => marker.translate(dx, dy),
+        }
+    }
+}
+
+/// The lines of one inline formatting context: a block's run of text and
+/// inline elements.
+#[derive(Debug)]
+pub struct TextFragment {
+    /// Where the layout's top-left corner is on the page.
+    pub origin: (f32, f32),
+    /// The text, broken into lines and aligned; glyph runs carry a
+    /// [`TextBrush`].
+    pub layout: Layout<TextBrush>,
+    /// Inline elements that draw a background or border, outermost first.
+    pub inlines: Vec<InlineFragment>,
+}
+
+/// The boxes an inline element (such as a `<span>` with a background)
+/// draws, one per line it spans.
+#[derive(Debug)]
+pub struct InlineFragment {
+    pub node: NodeId,
+    pub background: Color,
+    pub border: Edges<BorderSide>,
+    pub rects: Vec<InlineRect>,
+}
+
+/// One line's piece of an [`InlineFragment`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InlineRect {
+    /// The border box of this piece.
+    pub rect: Rect,
+    /// Whether the element starts on this line, so the piece has its left
+    /// border.
+    pub first: bool,
+    /// Whether the element ends on this line, so the piece has its right
+    /// border.
+    pub last: bool,
+}
+
+/// A list item's marker.
+#[derive(Debug)]
+pub struct MarkerFragment {
+    pub color: Color,
+    pub kind: MarkerKind,
+}
+
+impl MarkerFragment {
+    fn translate(&mut self, dx: f32, dy: f32) {
+        match &mut self.kind {
+            MarkerKind::Disc(rect) | MarkerKind::Circle(rect) | MarkerKind::Square(rect) => {
+                *rect = rect.translate(dx, dy);
+            }
+            MarkerKind::Text { origin, .. } => *origin = (origin.0 + dx, origin.1 + dy),
+        }
+    }
+}
+
+/// What a marker draws.
+#[derive(Debug)]
+pub enum MarkerKind {
+    /// A filled circle in this rect.
+    Disc(Rect),
+    /// A circle outline in this rect.
+    Circle(Rect),
+    /// A filled square.
+    Square(Rect),
+    /// Text such as `3.` or `iv.`, with its layout's top-left at `origin`.
+    Text {
+        origin: (f32, f32),
+        layout: Box<Layout<TextBrush>>,
+    },
+}

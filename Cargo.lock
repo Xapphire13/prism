@@ -1930,7 +1930,10 @@ version = "0.0.1"
 dependencies = [
  "fernui",
  "fernui-lucide",
+ "png",
+ "prism-css",
  "prism-dom",
+ "prism-layout",
  "prism-paint",
 ]
 
@@ -1955,6 +1958,7 @@ dependencies = [
 name = "prism-layout"
 version = "0.0.1"
 dependencies = [
+ "parley",
  "prism-css",
  "prism-dom",
 ]
@@ -1964,6 +1968,8 @@ name = "prism-paint"
 version = "0.0.1"
 dependencies = [
  "fernui-core",
+ "prism-css",
+ "prism-dom",
  "prism-layout",
 ]
 

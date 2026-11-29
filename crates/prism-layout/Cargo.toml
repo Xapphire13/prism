@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 prism-dom.workspace = true
 prism-css.workspace = true
+parley = "0.13.0"
