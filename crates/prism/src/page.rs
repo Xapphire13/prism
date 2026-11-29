@@ -1,11 +1,13 @@
-//! Loading a location into a parsed, styled document.
+//! Building what a tab shows: a parsed, styled document, from a fetched
+//! response, the shell's own pages, or an explanation of what went wrong.
 
 use prism_css::{Styles, compute_styles};
-use prism_dom::{Document, NodeId};
+use prism_dom::{Document, Encoding, NodeId, Url, decode_html};
+use prism_net::{ContentType, Response};
 
-use crate::location::Location;
+use crate::address::WELCOME;
 
-const WELCOME: &str = include_str!("../pages/welcome.html");
+const WELCOME_HTML: &str = include_str!("../pages/welcome.html");
 
 /// A loaded page: its document and computed styles, ready to lay out.
 pub struct Page {
@@ -13,7 +15,8 @@ pub struct Page {
     pub title: Option<String>,
     pub document: Document,
     pub styles: Styles,
-    /// Whether loading failed, so the document is an error page.
+    /// Whether loading failed, or what loaded can't be shown, so the
+    /// document explains why.
     pub failed: bool,
 }
 
@@ -27,24 +30,10 @@ impl std::fmt::Debug for Page {
 }
 
 impl Page {
-    pub fn load(location: &Location) -> Self {
-        match location {
-            Location::Welcome => Self::from_html(WELCOME),
-            Location::File(path) => match std::fs::read_to_string(path) {
-                Ok(html) => Self::from_html(&html),
-                Err(err) => Self {
-                    failed: true,
-                    ..Self::from_html(&error_page(&format!(
-                        "Couldn't open {}: {err}",
-                        path.display()
-                    )))
-                },
-            },
-        }
-    }
-
-    pub fn from_html(html: &str) -> Self {
-        let document = Document::parse_html(html);
+    /// Parses and styles `html`, fetched from `url` if it was fetched.
+    pub fn from_html(html: &str, url: Option<Url>) -> Self {
+        let mut document = Document::parse_html(html);
+        document.url = url;
         let styles = compute_styles(&document);
         Self {
             title: title(&document),
@@ -53,14 +42,84 @@ impl Page {
             failed: false,
         }
     }
+
+    /// An empty page, e.g. for a tab whose first page is still loading.
+    pub fn blank() -> Self {
+        Self::from_html("", None)
+    }
+
+    /// One of the shell's own pages: `prism://welcome`, `about:blank`, or
+    /// an error page for any other.
+    pub fn internal(url: &Url) -> Self {
+        match url.as_str() {
+            WELCOME => Self::from_html(WELCOME_HTML, Some(url.clone())),
+            "about:blank" => Self::from_html("", Some(url.clone())),
+            _ => Self::error(url, &format!("Prism has no page called {url}.")),
+        }
+    }
+
+    /// The page a response holds: HTML decoded by its declared encoding,
+    /// other text shown as it is, and anything else explained. Responses
+    /// without a `Content-Type` are sniffed.
+    pub fn from_response(response: Response) -> Self {
+        let content_type = response
+            .content_type
+            .clone()
+            .unwrap_or_else(|| ContentType::sniff(&response.body));
+        let charset = content_type.charset.as_deref();
+        if content_type.is_html() || content_type.essence == "application/xhtml+xml" {
+            let (html, _) = decode_html(&response.body, charset);
+            Self::from_html(&html, Some(response.url))
+        } else if content_type.is_text() {
+            let encoding = charset
+                .and_then(|label| Encoding::for_label(label.as_bytes()))
+                .or_else(|| Encoding::for_label(b"utf-8"))
+                .expect("utf-8 is an encoding label");
+            // `decode` honours a byte order mark over the label.
+            let (text, _, _) = encoding.decode(&response.body);
+            Self::from_html(&text_document(&text), Some(response.url))
+        } else {
+            let message = format!("Prism can't show {} files yet.", content_type.essence);
+            Self::error(&response.url, &message)
+        }
+    }
+
+    /// A page explaining why `url` couldn't be shown.
+    pub fn error(url: &Url, message: &str) -> Self {
+        Self {
+            failed: true,
+            ..Self::from_html(&error_html(message), Some(url.clone()))
+        }
+    }
+
+    /// A page explaining that `url` failed to load, and why.
+    pub fn load_failed(url: &Url, reason: &dyn std::fmt::Display) -> Self {
+        let place = match url.to_file_path() {
+            Ok(path) if url.scheme() == "file" => path.display().to_string(),
+            _ => url.to_string(),
+        };
+        Self::error(url, &format!("Couldn't open {place}: {reason}."))
+    }
 }
 
-/// A page explaining why loading failed.
-fn error_page(message: &str) -> String {
-    let message = message
-        .replace('&', "&amp;")
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
-        .replace('>', "&gt;");
+        .replace('>', "&gt;")
+}
+
+/// A document showing `text` as it is, wrapping long lines.
+fn text_document(text: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>pre {{ white-space: pre-wrap; margin: 8px; font-size: 13px }}</style>\
+         <pre>{}</pre>",
+        escape(text)
+    )
+}
+
+/// A document explaining why a page couldn't be shown.
+fn error_html(message: &str) -> String {
+    let message = escape(message);
     format!(
         "<!DOCTYPE html><style>body {{ font-family: system-ui, sans-serif; margin: 48px; color: #555 }} \
          h1 {{ font-size: 22px; color: #222; margin: 0 0 12px }}</style>\
@@ -84,26 +143,92 @@ fn title(document: &Document) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
+    use crate::address::welcome;
 
-    #[test]
-    fn welcome_page_has_a_title() {
-        let page = Page::load(&Location::Welcome);
-        assert_eq!(page.title.as_deref(), Some("Welcome to Prism"));
-        assert!(!page.failed);
+    fn response(content_type: Option<&str>, body: &[u8]) -> Response {
+        Response {
+            url: Url::parse("https://example.com/page").unwrap(),
+            redirects: Vec::new(),
+            status: 200,
+            status_text: "OK".to_owned(),
+            headers: Vec::new(),
+            content_type: content_type.and_then(ContentType::parse),
+            body: body.to_vec(),
+        }
+    }
+
+    fn body_text(page: &Page) -> String {
+        page.document.text_content(page.document.body().unwrap())
     }
 
     #[test]
-    fn missing_file_shows_an_error_page() {
-        let page = Page::load(&Location::File(PathBuf::from("/no/such/<page>.html")));
+    fn welcome_page_has_a_title() {
+        let page = Page::internal(&welcome());
+        assert_eq!(page.title.as_deref(), Some("Welcome to Prism"));
+        assert!(!page.failed);
+        assert_eq!(page.document.url, Some(welcome()));
+    }
+
+    #[test]
+    fn unknown_internal_pages_explain_themselves() {
+        let page = Page::internal(&Url::parse("prism://nowhere").unwrap());
         assert!(page.failed);
-        let body = page.document.body().unwrap();
-        assert!(
-            page.document
-                .text_content(body)
-                .contains("/no/such/<page>.html")
+        assert!(body_text(&page).contains("prism://nowhere"));
+        assert!(!Page::internal(&Url::parse("about:blank").unwrap()).failed);
+    }
+
+    #[test]
+    fn html_responses_decode_by_their_charset() {
+        let page = Page::from_response(response(
+            Some("text/html; charset=windows-1252"),
+            b"<title>Caf\xe9</title>",
+        ));
+        assert_eq!(page.title.as_deref(), Some("Café"));
+        assert_eq!(
+            page.document.url.as_ref().unwrap().as_str(),
+            "https://example.com/page"
         );
+
+        let page = Page::from_response(response(
+            Some("text/html"),
+            b"<meta charset=shift_jis><title>\x93\xfa\x96\x7b</title>",
+        ));
+        assert_eq!(page.title.as_deref(), Some("日本"));
+    }
+
+    #[test]
+    fn untyped_responses_are_sniffed() {
+        let page = Page::from_response(response(None, b"<!doctype html><title>Sniffed</title>"));
+        assert_eq!(page.title.as_deref(), Some("Sniffed"));
+        let text = Page::from_response(response(None, b"just <words>"));
+        assert_eq!(body_text(&text), "just <words>");
+    }
+
+    #[test]
+    fn text_responses_are_shown_as_text() {
+        let page = Page::from_response(response(Some("text/plain"), b"line one\n<b>two</b>"));
+        assert!(!page.failed);
+        assert_eq!(page.title, None);
+        assert_eq!(body_text(&page), "line one\n<b>two</b>");
+    }
+
+    #[test]
+    fn other_responses_explain_they_cant_be_shown() {
+        let page = Page::from_response(response(Some("image/png"), b"\x89PNG"));
+        assert!(page.failed);
+        assert!(body_text(&page).contains("image/png"));
+    }
+
+    #[test]
+    fn failed_loads_name_the_file_or_address() {
+        let file = Url::from_file_path("/no/such/<page>.html").unwrap();
+        let page = Page::load_failed(&file, &"the file doesn't exist");
+        assert!(page.failed);
+        assert!(body_text(&page).contains("/no/such/<page>.html"));
+
+        let remote = Url::parse("https://example.com/").unwrap();
+        let page = Page::load_failed(&remote, &"the server took too long to respond");
+        assert!(body_text(&page).contains("https://example.com/"));
     }
 }

@@ -2395,6 +2395,7 @@ dependencies = [
  "prism-css",
  "prism-dom",
  "prism-layout",
+ "prism-net",
  "prism-paint",
 ]
 

@@ -18,13 +18,15 @@ use crate::page::Page;
 pub fn page_view(browser: Signal<Browser>) -> impl View {
     let page = move || browser.with(|b| b.selected_tab().page().clone());
 
-    // Start each page, and each tab, at the top.
+    // Start each page, and each tab, at the top, but leave the scroll
+    // alone for other changes, such as a load starting.
     let offset = signal(0.0);
+    let shown = RefCell::new(None);
     effect(move || {
-        browser.with(|b| {
-            let _ = (b.selected(), b.selected_tab().page());
-        });
-        offset.set(0.0);
+        let now = browser.with(|b| (b.selected(), Rc::as_ptr(b.selected_tab().page())));
+        if shown.replace(Some(now)) != Some(now) {
+            offset.set(0.0);
+        }
     });
 
     scroll_view(PageCanvas::new(page))
@@ -147,9 +149,10 @@ mod tests {
     /// Renders `test-pages/<name>.html` at its full height to
     /// `target/snapshots/pages/<name>.png`, and returns the RGBA pixels.
     fn render(name: &str) -> (Vec<u8>, u32, u32) {
-        let page = Rc::new(Page::load(&crate::location::Location::File(
-            repo().join(format!("test-pages/{name}.html")),
-        )));
+        let path = repo().join(format!("test-pages/{name}.html"));
+        let html = std::fs::read_to_string(&path).unwrap();
+        let url = prism_net::Url::from_file_path(&path).unwrap();
+        let page = Rc::new(Page::from_html(&html, Some(url)));
         assert!(!page.failed, "{name} didn't load");
         let height = LayoutEngine::new()
             .layout(

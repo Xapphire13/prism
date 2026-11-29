@@ -1,15 +1,17 @@
-//! Vertical tabs: one row per tab, then a row that opens a new one.
+//! Vertical tabs: one row per tab, then a row that opens a new one. A tab
+//! that's loading shows a spinner in place of its icon.
 
 use fernui::Insets;
 use fernui::prelude::*;
 
+use crate::address;
 use crate::browser::{Browser, Tab, TabId};
-use crate::location::Location;
+use crate::navigator::Navigator;
 
 const WIDTH: f64 = 240.0;
 const ROW_HEIGHT: f64 = 32.0;
 
-/// Colors for favicon placeholders, picked by the tab's location.
+/// Colors for favicon placeholders, picked by the tab's address.
 const FAVICON_COLORS: [Color; 6] = [
     Color::from_rgb8(0x7c, 0x5c, 0xff),
     Color::from_rgb8(0xe5, 0x4d, 0x2e),
@@ -26,11 +28,10 @@ fn favicon_of(tab: &Tab) -> (String, Color) {
         .chars()
         .find(|c| c.is_alphanumeric())
         .map_or_else(|| "·".to_owned(), |c| c.to_uppercase().collect());
-    let color = match tab.location() {
-        Location::Welcome => FAVICON_COLORS[0],
-        location => {
-            let hash = location
-                .to_string()
+    let color = match tab.address().as_str() {
+        address::WELCOME => FAVICON_COLORS[0],
+        url => {
+            let hash = url
                 .bytes()
                 .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
             FAVICON_COLORS[hash as usize % FAVICON_COLORS.len()]
@@ -54,7 +55,13 @@ fn favicon(browser: Signal<Browser>, id: TabId) -> impl View {
         .clip_rounded(4.0)
 }
 
-fn close_button(browser: Signal<Browser>, id: TabId) -> impl View {
+/// The tab's icon, or a spinner while it loads.
+fn tab_icon(browser: Signal<Browser>, id: TabId) -> impl View {
+    let loading = move || browser.with(|b| b.tab(id).is_some_and(Tab::is_loading));
+    show(loading, spinner).otherwise(move || favicon(browser, id))
+}
+
+fn close_button(navigator: Navigator, id: TabId) -> impl View {
     let hovered = signal(false);
     lucide::x()
         .label("Close tab")
@@ -70,14 +77,15 @@ fn close_button(browser: Signal<Browser>, id: TabId) -> impl View {
         })
         .clip_rounded(4.0)
         .on_hover(move |hovering| hovered.set(hovering))
-        .on_click(move || browser.update(|b| b.close_tab(id)))
+        .on_click(move || navigator.close_tab(id))
 }
 
-fn tab_row(browser: Signal<Browser>, id: TabId) -> impl View {
+fn tab_row(navigator: Navigator, id: TabId) -> impl View {
+    let browser = navigator.browser;
     let hovered = signal(false);
     let is_selected = move || browser.with(|b| b.selected() == id);
     hstack((
-        favicon(browser, id),
+        tab_icon(browser, id),
         text(move || browser.with(|b| b.tab(id).map(Tab::title).unwrap_or_default()))
             .font(Font::new(13.0, 400.0))
             .line_limit(1)
@@ -85,7 +93,7 @@ fn tab_row(browser: Signal<Browser>, id: TabId) -> impl View {
             .align(Alignment::LEADING),
         show(
             move || is_selected() || hovered.get(),
-            move || close_button(browser, id),
+            move || close_button(navigator, id),
         ),
     ))
     .spacing(8.0)
@@ -102,7 +110,7 @@ fn tab_row(browser: Signal<Browser>, id: TabId) -> impl View {
     .on_click(move || browser.update(|b| b.select(id)))
 }
 
-fn new_tab_row(browser: Signal<Browser>) -> impl View {
+fn new_tab_row(navigator: Navigator) -> impl View {
     let hovered = signal(false);
     hstack((
         lucide::plus().size(16.0, 16.0),
@@ -123,23 +131,20 @@ fn new_tab_row(browser: Signal<Browser>) -> impl View {
     })
     .clip_rounded(8.0)
     .on_hover(move |hovering| hovered.set(hovering))
-    .on_click(move || {
-        browser.update(|b| {
-            b.open_tab(Location::Welcome);
-        })
-    })
+    .on_click(move || navigator.open_tab(address::welcome()))
 }
 
-pub fn sidebar(browser: Signal<Browser>) -> impl View {
+pub fn sidebar(navigator: Navigator) -> impl View {
+    let browser = navigator.browser;
     scroll_view(
         vstack((
             for_each(
                 move || browser.with(|b| b.tabs().iter().map(|tab| tab.id).collect()),
                 |id: &TabId| *id,
-                move |id| tab_row(browser, id),
+                move |id| tab_row(navigator, id),
             )
             .spacing(2.0),
-            new_tab_row(browser),
+            new_tab_row(navigator),
         ))
         .spacing(2.0)
         .padding(Insets::new(10.0, 0.0, 10.0, 10.0))

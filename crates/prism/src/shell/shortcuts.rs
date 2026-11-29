@@ -5,37 +5,41 @@ use fernui::{
     Constraints, Event, EventCx, Flex, Key, LayoutCx, Node, PaintCx, Point, Size, Widget,
 };
 
-use crate::browser::Browser;
-use crate::location::Location;
+use crate::address;
+use crate::navigator::Navigator;
 
 /// ⌘T opens a tab with its address field focused, ⌘L focuses the address
-/// field and selects the address, ⌘W closes the tab, ⌘R reloads, and ⌘[ and ⌘] go back and forward.
-pub fn shortcuts(browser: Signal<Browser>, content: impl View) -> impl View {
-    Shortcuts { browser, content }
+/// field and selects the address, ⌘W closes the tab, ⌘R reloads, ⌘. stops
+/// loading, and ⌘[ and ⌘] go back and forward.
+pub fn shortcuts(navigator: Navigator, content: impl View) -> impl View {
+    Shortcuts { navigator, content }
 }
 
 /// Focuses the selected tab's address field, or a new tab's as soon as its
 /// field is built.
-fn focus_address(browser: Signal<Browser>) {
-    browser.with(|b| b.selected_tab().address_focus).focus();
+fn focus_address(navigator: Navigator) {
+    navigator
+        .browser
+        .with(|b| b.selected_tab().address_focus)
+        .focus();
 }
 
 struct Shortcuts<V> {
-    browser: Signal<Browser>,
+    navigator: Navigator,
     content: V,
 }
 
 impl<V: View> View for Shortcuts<V> {
     fn build(self) -> Box<dyn Widget> {
         Box::new(ShortcutsWidget {
-            browser: self.browser,
+            navigator: self.navigator,
             inner: self.content.build(),
         })
     }
 }
 
 struct ShortcutsWidget {
-    browser: Signal<Browser>,
+    navigator: Navigator,
     inner: Box<dyn Widget>,
 }
 
@@ -60,26 +64,26 @@ impl Widget for ShortcutsWidget {
             && modifiers.command()
             && !modifiers.shift
         {
-            let action: Option<fn(Signal<Browser>)> = match key.as_str() {
-                "t" => Some(|browser| {
-                    browser.update(|b| {
-                        b.open_tab(Location::Welcome);
-                    });
-                    focus_address(browser);
+            let action: Option<fn(Navigator)> = match key.as_str() {
+                "t" => Some(|navigator| {
+                    navigator.open_tab(address::welcome());
+                    focus_address(navigator);
                 }),
-                "l" => Some(|browser| {
-                    browser
+                "l" => Some(|navigator| {
+                    navigator
+                        .browser
                         .with(|b| b.selected_tab().address_focus)
                         .select_all();
                 }),
-                "w" => Some(|browser| browser.update(|b| b.close_tab(b.selected()))),
-                "r" => Some(|browser| browser.update(Browser::reload)),
-                "[" => Some(|browser| browser.update(Browser::back)),
-                "]" => Some(|browser| browser.update(Browser::forward)),
+                "w" => Some(|navigator| navigator.update(|b| b.close_tab(b.selected()))),
+                "r" => Some(Navigator::reload),
+                "." => Some(Navigator::stop),
+                "[" => Some(Navigator::back),
+                "]" => Some(Navigator::forward),
                 _ => None,
             };
             if let Some(action) = action {
-                action(self.browser);
+                action(self.navigator);
                 cx.set_handled();
                 return;
             }

@@ -1,12 +1,12 @@
 //! The toolbar: room for the traffic lights, then hide sidebar, back,
-//! forward, reload and the address field.
+//! forward, reload (or stop, while loading) and the address field.
 
-use fernui::Insets;
 use fernui::prelude::*;
+use fernui::{FocusHandle, Insets};
 
 use super::address_field::address_field;
 use super::{BUTTON_TOP, CARD_INSET, TOOLBAR_HEIGHT};
-use crate::browser::Browser;
+use crate::navigator::Navigator;
 
 /// Between the toolbar's buttons.
 const SPACING: f64 = 4.0;
@@ -90,12 +90,15 @@ fn toolbar_button(
 }
 
 pub fn toolbar(
-    browser: Signal<Browser>,
+    navigator: Navigator,
     sidebar_visible: Signal<bool>,
     lights: Lights,
+    page_focus: FocusHandle,
 ) -> impl View {
+    let browser = navigator.browser;
     let can_go_back = move || browser.with(|b| b.selected_tab().can_go_back());
     let can_go_forward = move || browser.with(|b| b.selected_tab().can_go_forward());
+    let loading = move || browser.with(|b| b.selected_tab().is_loading());
     hstack((
         traffic_lights(lights),
         toolbar_button(
@@ -105,18 +108,23 @@ pub fn toolbar(
             move || sidebar_visible.update(|v| *v = !*v),
         ),
         toolbar_button(lucide::arrow_left, "Back", can_go_back, move || {
-            browser.update(Browser::back)
+            navigator.back()
         }),
         toolbar_button(lucide::arrow_right, "Forward", can_go_forward, move || {
-            browser.update(Browser::forward)
+            navigator.forward()
         }),
-        toolbar_button(
-            lucide::rotate_cw,
-            "Reload",
-            || true,
-            move || browser.update(Browser::reload),
-        ),
-        address_field(browser).padding(Insets::new(8.0, 0.0, 0.0, 0.0)),
+        show(loading, move || {
+            toolbar_button(lucide::x, "Stop", || true, move || navigator.stop())
+        })
+        .otherwise(move || {
+            toolbar_button(
+                lucide::rotate_cw,
+                "Reload",
+                || true,
+                move || navigator.reload(),
+            )
+        }),
+        address_field(navigator, page_focus).padding(Insets::new(8.0, 0.0, 0.0, 0.0)),
     ))
     .spacing(SPACING)
     .padding(Insets::new(0.0, 0.0, CARD_INSET, 0.0))

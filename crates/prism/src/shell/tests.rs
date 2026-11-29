@@ -1,0 +1,639 @@
+//! The shell driven like a window: typing, clicking and shortcuts, with
+//! pages loaded from temporary files and from a server on 127.0.0.1.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use fernui::{Key, Modifiers, Node, Role, Snapshot};
+use prism_net::{Config, Fetcher, Url};
+
+use super::*;
+use crate::address::{WELCOME, welcome};
+use crate::browser::Browser;
+
+/// Points in the 1280 × 800 window, in logical coordinates.
+const ADDRESS: (f64, f64) = (600.0, 26.0);
+const BACK: (f64, f64) = (127.0, 26.0);
+/// The reload button, or stop while loading.
+const RELOAD: (f64, f64) = (191.0, 26.0);
+/// The second sidebar row: a second tab, or New Tab after one tab.
+const SECOND_ROW: (f64, f64) = (70.0, 102.0);
+const SECOND_CLOSE: (f64, f64) = (215.0, 102.0);
+
+/// Long enough for any local load.
+const SETTLE: Duration = Duration::from_secs(10);
+
+/// One fetcher for every test, as the app has one for every window.
+fn fetcher() -> Fetcher {
+    static FETCHER: LazyLock<Fetcher> = LazyLock::new(|| Fetcher::new(Config::default()).unwrap());
+    FETCHER.clone()
+}
+
+fn navigator(url: Url) -> Navigator {
+    Navigator::new(fetcher(), url)
+}
+
+fn command() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        }
+    } else {
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        }
+    }
+}
+
+fn window(navigator: Navigator) -> Snapshot {
+    Snapshot::new(shell(navigator, Lights::Fake), 1280.0, 800.0, 1.0)
+}
+
+fn key(window: &mut Snapshot, key: &str) {
+    window.key(Key::Character(key.to_owned()), command());
+}
+
+/// Types `address` over the address field's contents and presses Enter.
+fn go(window: &mut Snapshot, address: &str) {
+    window.click(ADDRESS.0, ADDRESS.1);
+    key(window, "a");
+    window.type_text(&format!("{address}\n"));
+}
+
+fn settle(window: &mut Snapshot) {
+    window.settle(SETTLE).expect("loading finished");
+}
+
+fn address_field(window: &Snapshot) -> Node {
+    window
+        .tree()
+        .find(&|n| n.role == Role::TextInput)
+        .expect("an address field")
+        .clone()
+}
+
+fn address(window: &Snapshot) -> String {
+    address_field(window).value.unwrap_or_default()
+}
+
+fn has_label(window: &Snapshot, label: &str) -> bool {
+    window
+        .tree()
+        .find(&|n| n.label.as_deref() == Some(label))
+        .is_some()
+}
+
+fn progress_indicators(window: &Snapshot) -> usize {
+    let mut count = 0;
+    let mut stack = vec![window.tree().clone()];
+    while let Some(node) = stack.pop() {
+        if node.role == Role::ProgressIndicator {
+            count += 1;
+        }
+        stack.extend(node.children);
+    }
+    count
+}
+
+fn selected(navigator: Navigator, f: impl FnOnce(&crate::browser::Tab) -> String) -> String {
+    navigator.browser.with(|b| f(b.selected_tab()))
+}
+
+/// A page in a fresh temporary folder, removed when it's dropped.
+struct TempPage {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl TempPage {
+    fn new(name: &str, html: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("prism-shell-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.html"));
+        std::fs::write(&path, html).unwrap();
+        Self { dir, path }
+    }
+
+    fn url(&self) -> Url {
+        Url::from_file_path(&self.path).unwrap()
+    }
+}
+
+impl Drop for TempPage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A server on 127.0.0.1 answering each request with `handler(path)`,
+/// which writes the whole response.
+fn serve(handler: impl Fn(&str, &mut TcpStream) + Send + Sync + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let handler = std::sync::Arc::new(handler);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let handler = handler.clone();
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut byte = [0];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let path = head.split(' ').nth(1).unwrap_or("/").to_owned();
+                handler(&path, &mut stream);
+            });
+        }
+    });
+    addr
+}
+
+fn respond(stream: &mut TcpStream, status: &str, headers: &str, body: &str) {
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+#[test]
+fn typing_an_address_and_going_back() {
+    let page = TempPage::new("test page", "<title>Test Page</title><p>Hello");
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    go(&mut window, &page.path.display().to_string());
+    settle(&mut window);
+    navigator.browser.with(|b| {
+        let tab = b.selected_tab();
+        assert_eq!(*tab.url(), page.url());
+        assert_eq!(tab.title(), "Test Page");
+        assert!(tab.can_go_back());
+    });
+    assert_eq!(address(&window), page.url().to_string());
+
+    window.click(BACK.0, BACK.1);
+    assert_eq!(selected(navigator, |t| t.url().to_string()), WELCOME);
+    assert_eq!(address(&window), WELCOME);
+}
+
+#[test]
+fn loads_pages_over_http_and_shows_where_redirects_end() {
+    let addr = serve(|path, stream| match path {
+        "/old" => respond(stream, "301 Moved Permanently", "Location: /new\r\n", ""),
+        "/new" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "<title>Moved Here</title><p>Hello over HTTP",
+        ),
+        _ => respond(stream, "404 Not Found", "", "<title>Nope</title>"),
+    });
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    // An IP address without a scheme is fetched over http.
+    go(&mut window, &format!("{addr}/old"));
+    settle(&mut window);
+    let final_url = format!("http://{addr}/new");
+    assert_eq!(selected(navigator, |t| t.url().to_string()), final_url);
+    assert_eq!(selected(navigator, |t| t.title()), "Moved Here");
+    assert_eq!(address(&window), final_url);
+
+    // A 404's page is shown like any other.
+    go(&mut window, &format!("http://{addr}/missing"));
+    settle(&mut window);
+    assert_eq!(selected(navigator, |t| t.title()), "Nope");
+    assert!(!navigator.browser.with(|b| b.selected_tab().page().failed));
+}
+
+#[test]
+fn failed_loads_show_an_error_page_at_the_address() {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    let url = format!("http://127.0.0.1:{port}/");
+    go(&mut window, &url);
+    settle(&mut window);
+    navigator.browser.with(|b| {
+        let tab = b.selected_tab();
+        assert!(tab.page().failed);
+        assert_eq!(tab.url().as_str(), url);
+        assert!(tab.can_go_back());
+    });
+    assert_eq!(address(&window), url);
+}
+
+#[test]
+fn a_loading_page_shows_progress_and_can_be_stopped() {
+    let addr = serve(|_, stream| {
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n<p>");
+        // The rest never comes.
+        std::thread::sleep(Duration::from_secs(5));
+    });
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    assert_eq!(progress_indicators(&window), 0);
+    assert!(has_label(&window, "Reload"));
+
+    let url = format!("http://{addr}/slow");
+    go(&mut window, &url);
+    window.frame();
+    assert!(navigator.browser.with(|b| b.selected_tab().is_loading()));
+    assert_eq!(address(&window), url, "the address shows where it's going");
+    // The line in the address field and the tab's spinner.
+    assert_eq!(progress_indicators(&window), 2);
+    assert!(has_label(&window, "Stop") && !has_label(&window, "Reload"));
+    assert_eq!(
+        selected(navigator, |t| t.title()),
+        "Welcome to Prism",
+        "the old page stays until the new one arrives"
+    );
+
+    window.click(RELOAD.0, RELOAD.1);
+    settle(&mut window);
+    navigator.browser.with(|b| {
+        let tab = b.selected_tab();
+        assert!(!tab.is_loading());
+        assert_eq!(*tab.url(), welcome());
+        assert!(!tab.can_go_back());
+    });
+    assert_eq!(address(&window), WELCOME);
+    assert_eq!(progress_indicators(&window), 0);
+    assert!(has_label(&window, "Reload"));
+}
+
+#[test]
+fn command_period_stops_loading() {
+    let addr = serve(|_, _| std::thread::sleep(Duration::from_secs(5)));
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    go(&mut window, &format!("http://{addr}/"));
+    window.frame();
+    assert!(navigator.browser.with(|b| b.selected_tab().is_loading()));
+    key(&mut window, ".");
+    settle(&mut window);
+    assert!(!navigator.browser.with(|b| b.selected_tab().is_loading()));
+}
+
+#[test]
+fn escape_reverts_to_the_current_address() {
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    window.click(ADDRESS.0, ADDRESS.1);
+    key(&mut window, "a");
+    window.type_text("somewhere else");
+    assert_eq!(address(&window), "somewhere else");
+
+    window.key(Key::Escape, Modifiers::default());
+    assert_eq!(address(&window), WELCOME);
+    assert!(address_field(&window).focused, "the field keeps focus");
+    // The reverted address is selected, so typing replaces it.
+    window.type_text("x");
+    assert_eq!(address(&window), "x");
+    navigator.browser.with(|b| {
+        assert_eq!(*b.selected_tab().url(), welcome());
+        assert!(!b.selected_tab().can_go_back());
+    });
+}
+
+#[test]
+fn escape_clears_an_address_that_could_not_be_opened() {
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    go(&mut window, "ftp://example.com");
+    assert_eq!(address(&window), "ftp://example.com");
+    let error_shown = |window: &Snapshot| {
+        window
+            .tree()
+            .find(&|n| {
+                n.role == Role::Text && n.label.as_deref().is_some_and(|l| l.contains("ftp"))
+            })
+            .is_some()
+    };
+    assert!(error_shown(&window), "the error is shown");
+
+    window.key(Key::Escape, Modifiers::default());
+    assert_eq!(address(&window), WELCOME);
+    assert!(!error_shown(&window), "Escape clears the error");
+}
+
+#[test]
+fn long_addresses_stay_on_one_line() {
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    window.click(ADDRESS.0, ADDRESS.1);
+    let one_line = address_field(&window).bounds.height();
+    let long = format!("file:///{}", "a-very-long-folder-name/".repeat(20));
+    key(&mut window, "a");
+    window.type_text(&long);
+    assert_eq!(address(&window), long);
+    assert_eq!(address_field(&window).bounds.height(), one_line);
+}
+
+#[test]
+fn command_l_focuses_the_address_and_selects_it() {
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    assert!(!address_field(&window).focused);
+
+    key(&mut window, "l");
+    assert!(address_field(&window).focused);
+    // Typing replaces the selected address.
+    window.type_text("x");
+    assert_eq!(address(&window), "x");
+
+    // Again with the caret already in the field.
+    window.type_text("yz");
+    key(&mut window, "l");
+    window.type_text("w");
+    assert_eq!(address(&window), "w");
+}
+
+#[test]
+fn command_t_opens_a_tab_with_its_address_focused() {
+    let page = TempPage::new("first", "<title>First</title>");
+    let navigator = navigator(page.url());
+    let mut window = window(navigator);
+    settle(&mut window);
+    assert!(!address_field(&window).focused);
+
+    key(&mut window, "t");
+    navigator.browser.with(|b| assert_eq!(b.tabs().len(), 2));
+    let field = address_field(&window);
+    assert!(field.focused);
+    assert_eq!(field.value.as_deref(), Some(WELCOME));
+    window.type_text("x");
+    assert_eq!(address(&window), "x");
+
+    // Going back to the first tab shows its own address, unedited.
+    window.click(70.0, 70.0);
+    assert_eq!(
+        selected(navigator, |t| t.url().to_string()),
+        page.url().as_str()
+    );
+    assert_eq!(address(&window), page.url().to_string());
+}
+
+#[test]
+fn window_title_follows_the_selected_tab() {
+    let titled = TempPage::new("titled", "<title>Titled</title>");
+    let untitled = TempPage::new("untitled", "<p>No title");
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    let title = || navigator.browser.with(|b| b.selected_tab().window_title());
+
+    let welcome_title = title();
+    assert_ne!(welcome_title, "Prism", "the welcome page has a title");
+    let first = navigator.browser.with(Browser::selected);
+    navigator.navigate(titled.url());
+    settle(&mut window);
+    assert_eq!(title(), "Titled");
+    navigator.navigate(untitled.url());
+    settle(&mut window);
+    assert_eq!(title(), "Prism");
+    navigator.back();
+    settle(&mut window);
+    assert_eq!(title(), "Titled");
+
+    navigator.open_tab(welcome());
+    assert_eq!(title(), welcome_title);
+    navigator.browser.update(|b| b.select(first));
+    assert_eq!(title(), "Titled");
+}
+
+#[test]
+fn opening_and_closing_tabs() {
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    window.click(SECOND_ROW.0, SECOND_ROW.1);
+    navigator.browser.with(|b| {
+        assert_eq!(b.tabs().len(), 2);
+        assert_eq!(b.selected(), b.tabs()[1].id);
+    });
+
+    window.click(SECOND_CLOSE.0, SECOND_CLOSE.1);
+    navigator.browser.with(|b| assert_eq!(b.tabs().len(), 1));
+
+    key(&mut window, "t");
+    navigator.browser.with(|b| assert_eq!(b.tabs().len(), 2));
+    key(&mut window, "w");
+    navigator.browser.with(|b| assert_eq!(b.tabs().len(), 1));
+}
+
+/// Renders the window in both appearances to
+/// `target/snapshots/shell/<name>-<appearance>.png`, after `setup`.
+fn save_snapshots(name: &str, window_active: bool, setup: impl Fn(&mut Snapshot)) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots/shell");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (appearance, suffix) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+        let navigator = navigator(welcome());
+        let mut window = Snapshot::new(shell(navigator, Lights::Fake), 1280.0, 800.0, 2.0)
+            .appearance(appearance)
+            .window_active(window_active);
+        setup(&mut window);
+        window
+            .save_png(dir.join(format!("{name}-{suffix}.png")))
+            .unwrap();
+    }
+}
+
+#[test]
+fn snapshots_of_the_address_field() {
+    save_snapshots("unfocused", true, |_| {});
+    save_snapshots("focused-selected", true, |window| key(window, "l"));
+    save_snapshots("focused-selected-inactive", false, |window| {
+        key(window, "l")
+    });
+    save_snapshots("focused-long", true, |window| {
+        key(window, "l");
+        window.type_text(&format!(
+            "file:///{}page.html",
+            "a-very-long-folder-name/".repeat(8)
+        ));
+    });
+    save_snapshots("unfocused-long", true, |window| {
+        key(window, "l");
+        window.type_text(&format!(
+            "file:///{}page.html",
+            "a-very-long-folder-name/".repeat(8)
+        ));
+        window.click(700.0, 400.0);
+    });
+}
+
+#[test]
+fn snapshots_of_a_page_loading() {
+    // Half the body, then nothing: the line shows 50%.
+    let known = serve(|_, stream| {
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2000\r\n\r\n");
+        let _ = stream.write_all(&[b' '; 1000]);
+        std::thread::sleep(Duration::from_secs(5));
+    });
+    let unknown = serve(|_, _| std::thread::sleep(Duration::from_secs(5)));
+    let wait_for_half = |window: &mut Snapshot| {
+        for _ in 0..200 {
+            window.frame();
+            let half = window
+                .tree()
+                .find(&|n| n.role == Role::ProgressIndicator && n.value.is_some())
+                .is_some();
+            if half {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the progress never arrived");
+    };
+    save_snapshots("loading-half", true, |window| {
+        go(window, &format!("http://{known}/half"));
+        window.click(700.0, 400.0);
+        wait_for_half(window);
+    });
+    save_snapshots("loading-unknown", true, |window| {
+        go(window, &format!("http://{unknown}/"));
+        window.click(700.0, 400.0);
+        window.frame();
+    });
+}
+
+/// How many pixels in the row through the address field's top edge
+/// are the focus ring's blue, at 2× scale.
+fn ring_pixels(window: &mut Snapshot) -> usize {
+    let png = window.render_png().expect("render failed");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    // The 32-point field is centred in the toolbar, so its top edge
+    // is at 10 points; the ring is its outermost 2.
+    let top = (TOOLBAR_HEIGHT - 32.0) / 2.0 + 1.0;
+    let row = (top * 2.0) as usize * info.width as usize * 4;
+    pixels[row..row + info.width as usize * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[2] > p[0].saturating_add(60))
+        .count()
+}
+
+#[test]
+fn focus_ring_shows_only_while_focused_in_the_active_window() {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let snapshot = |active: bool| {
+            Snapshot::new(
+                shell(navigator(welcome()), Lights::Fake),
+                1280.0,
+                800.0,
+                2.0,
+            )
+            .appearance(appearance)
+            .window_active(active)
+        };
+        let mut unfocused = snapshot(true);
+        assert_eq!(ring_pixels(&mut unfocused), 0, "no ring without focus");
+
+        let mut active = snapshot(true);
+        key(&mut active, "l");
+        assert!(address_field(&active).focused);
+        assert!(ring_pixels(&mut active) > 1000, "a ring while focused");
+
+        let mut inactive = snapshot(false);
+        key(&mut inactive, "l");
+        assert!(address_field(&inactive).focused);
+        assert_eq!(ring_pixels(&mut inactive), 0, "no ring while inactive");
+    }
+}
+
+#[test]
+fn toolbar_starts_at_the_margin_without_traffic_lights() {
+    // Snapshots have no window controls, as in full screen.
+    let window = Snapshot::new(
+        shell(navigator(welcome()), Lights::System),
+        1280.0,
+        800.0,
+        1.0,
+    );
+    let toggle = window
+        .tree()
+        .find(&|n| n.label.as_deref() == Some("Toggle sidebar"))
+        .expect("a sidebar button")
+        .bounds;
+    // The button's hover area starts 6 points before its icon.
+    assert_eq!(toggle.x0 - 6.0, CARD_INSET);
+}
+
+/// A long page, so it can scroll.
+fn long_page() -> TempPage {
+    let paragraphs = (0..200)
+        .map(|i| format!("<p>Paragraph {i}</p>"))
+        .collect::<String>();
+    TempPage::new("long", &format!("<title>Long</title>{paragraphs}"))
+}
+
+/// The page card's pixels, at 1× scale.
+fn page_pixels(window: &mut Snapshot) -> Vec<u8> {
+    let png = window.render_png().expect("render failed");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    let width = info.width as usize * 4;
+    // Below the toolbar and right of the sidebar.
+    (100..700)
+        .flat_map(|y| pixels[y * width + 250 * 4..y * width + 1200 * 4].to_vec())
+        .collect()
+}
+
+#[test]
+fn going_somewhere_moves_focus_from_the_address_to_the_page() {
+    let page = TempPage::new("focus", "<title>Focus</title>");
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    go(&mut window, &page.path.display().to_string());
+    assert!(!address_field(&window).focused, "Enter leaves the field");
+    settle(&mut window);
+    assert!(!address_field(&window).focused);
+
+    // An address that can't be opened keeps focus, to be fixed.
+    go(&mut window, "ftp://example.com");
+    assert!(address_field(&window).focused);
+}
+
+#[test]
+fn typing_in_the_address_field_leaves_the_page_scrolled_where_it_was() {
+    let page = long_page();
+    let navigator = navigator(page.url());
+    let mut window = window(navigator);
+    settle(&mut window);
+    let top = page_pixels(&mut window);
+    window.scroll(700.0, 400.0, 600.0);
+    window.frame();
+    let scrolled = page_pixels(&mut window);
+    assert!(scrolled != top, "the page scrolled");
+
+    key(&mut window, "l");
+    for c in "somewhere".chars() {
+        window.type_text(&c.to_string());
+        window.frame();
+        assert!(
+            page_pixels(&mut window) == scrolled,
+            "the page moved after {c:?}"
+        );
+    }
+}

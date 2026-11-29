@@ -1,5 +1,6 @@
-//! The address field: shows the selected tab's location, goes where it's
-//! edited to on Enter, and reverts on Escape.
+//! The address field: shows the selected tab's address, goes where it's
+//! edited to on Enter, moving focus to the page, and reverts on Escape. While a page loads, a line
+//! along its bottom shows how far it has got.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -7,23 +8,36 @@ use std::path::PathBuf;
 use fernui::Insets;
 use fernui::prelude::*;
 
+use crate::address;
 use crate::browser::{Browser, TabId};
-use crate::location::Location;
+use crate::navigator::Navigator;
 
 /// The selected tab's address field. Each tab gets a field of its own, so
 /// its [focus handle](crate::browser::Tab::address_focus) focuses it,
 /// including a new tab's before its field is built.
-pub fn address_field(browser: Signal<Browser>) -> impl View {
+/// `page_focus` focuses the page, which takes focus once an address is
+/// submitted.
+pub fn address_field(navigator: Navigator, page_focus: FocusHandle) -> impl View {
+    let browser = navigator.browser;
     for_each(
         move || vec![browser.with(Browser::selected)],
         |id| *id,
-        move |id| tab_address_field(browser, id),
+        move |id| tab_address_field(navigator, id, page_focus),
     )
     .fill_width()
 }
 
-fn tab_address_field(browser: Signal<Browser>, id: TabId) -> impl View {
-    let location = move || browser.with(|b| b.tab(id).map(|tab| tab.location().to_string()));
+/// Which icon leads the field, by the address's scheme.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Secure,
+    Web,
+    Other,
+}
+
+fn tab_address_field(navigator: Navigator, id: TabId, page_focus: FocusHandle) -> impl View {
+    let browser = navigator.browser;
+    let location = move || browser.with(|b| b.tab(id).map(|tab| tab.address().to_string()));
     let focus = browser.with(|b| b.tab(id).map(|tab| tab.address_focus));
     let address = signal(location().unwrap_or_default());
     // Follow the tab when it goes somewhere else, e.g. back, discarding
@@ -47,13 +61,14 @@ fn tab_address_field(browser: Signal<Browser>, id: TabId) -> impl View {
     };
     let submit = move || {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        match address.with(|a| Location::parse(a, &cwd)) {
-            Ok(location) => {
+        match address.with(|a| address::parse(a, &cwd)) {
+            Ok(url) => {
                 error.set(None);
-                browser.update(|b| b.navigate(location));
+                navigator.navigate(url);
                 // Show it as the tab now does, e.g. a relative path made
                 // absolute.
                 revert();
+                page_focus.focus();
             }
             Err(message) => error.set(Some(message)),
         }
@@ -74,28 +89,45 @@ fn tab_address_field(browser: Signal<Browser>, id: TabId) -> impl View {
         input = input.focus_handle(focus);
     }
 
+    let kind = move || {
+        browser.with(|b| match b.tab(id).map(|tab| tab.address().scheme()) {
+            Some("https") => Kind::Secure,
+            Some("http") => Kind::Web,
+            _ => Kind::Other,
+        })
+    };
+    let icon = |icon: lucide::Icon| icon.color(ThemeColor::SecondaryText).size(14.0, 14.0);
+    let icon =
+        show(move || kind() == Kind::Secure, move || icon(lucide::lock())).otherwise(move || {
+            show(move || kind() == Kind::Web, move || icon(lucide::globe()))
+                .otherwise(move || icon(lucide::file_text()))
+        });
+
     let active = fernui::window_is_active();
-    let field = hstack((
-        lucide::file_text()
-            .color(ThemeColor::SecondaryText)
-            .size(14.0, 14.0),
-        input.fill_width(),
-    ))
-    .spacing(8.0)
-    .padding(Insets::new(12.0, 0.0, 12.0, 0.0))
-    .height(32.0)
-    .fill_width()
-    .background(ThemeColor::Separator)
-    .clip_rounded(8.0)
-    // No edge, like the rest of the shell, until it has focus in the
-    // active window.
-    .border_with(2.0, move || {
-        if focus.is_some_and(FocusHandle::is_focused) && active.get() {
-            ThemeColor::FocusRing.into()
-        } else {
-            Color::TRANSPARENT.into()
-        }
-    });
+    let field = hstack((icon, input.fill_width()))
+        .spacing(8.0)
+        .padding(Insets::new(12.0, 0.0, 12.0, 0.0))
+        .height(32.0)
+        .fill_width()
+        .background(ThemeColor::Separator)
+        // How far the page has loaded, along the bottom, inside the rounding.
+        .overlay(
+            Alignment::BOTTOM,
+            show(
+                move || navigator.progress(id).is_some(),
+                move || progress_line(move || navigator.progress(id).flatten()).fill_width(),
+            ),
+        )
+        .clip_rounded(8.0)
+        // No edge, like the rest of the shell, until it has focus in the
+        // active window.
+        .border_with(2.0, move || {
+            if focus.is_some_and(FocusHandle::is_focused) && active.get() {
+                ThemeColor::FocusRing.into()
+            } else {
+                Color::TRANSPARENT.into()
+            }
+        });
 
     // Why the last address couldn't be opened, at the field's end until
     // it's submitted again or Escape reverts it.
