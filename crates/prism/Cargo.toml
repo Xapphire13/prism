@@ -10,7 +10,7 @@ publish.workspace = true
 prism-dom.workspace = true
 prism-paint.workspace = true
 fernui.workspace = true
-lucide = { package = "fernui-lucide", path = "../../../fernui/crates/fernui-lucide" }
+lucide.workspace = true
 prism-css.workspace = true
 prism-layout.workspace = true
 

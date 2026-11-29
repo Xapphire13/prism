@@ -10,7 +10,16 @@ JavaScript support is deferred for now; the initial focus is parsing, layout, an
 cargo run -p prism -- [page.html]
 ```
 
-Prism's UI is built with [FernUI](https://gitlab.com/Xapphire13/fernui), which is expected in a sibling checkout at `../fernui`.
+Prism's UI is built with [FernUI](https://gitlab.com/Xapphire13/fernui), pinned to a commit in the workspace `Cargo.toml`. To pick up new FernUI work, bump the `rev` on its three entries.
+
+To try Prism against a local FernUI checkout without changing the pin, add a `[patch]` to `.cargo/config.toml` (keep it uncommitted):
+
+```toml
+[patch."https://gitlab.com/Xapphire13/fernui.git"]
+fernui = { path = "../fernui/crates/fernui" }
+fernui-core = { path = "../fernui/crates/fernui-core" }
+fernui-lucide = { path = "../fernui/crates/fernui-lucide" }
+```
 
 ## Crates
 

@@ -13,6 +13,7 @@ prism-dom = { path = "crates/prism-dom" }
 prism-css = { path = "crates/prism-css" }
 prism-layout = { path = "crates/prism-layout" }
 prism-paint = { path = "crates/prism-paint" }
-# FernUI is developed alongside Prism, so it's used from a sibling checkout.
-fernui = { path = "../fernui/crates/fernui" }
-fernui-core = { path = "../fernui/crates/fernui-core" }
+# FernUI is pinned to a commit; bump `rev` to pick up new FernUI work.
+fernui = { git = "https://gitlab.com/Xapphire13/fernui.git", rev = "b39f0167d62b11798ce117e0beab7bb644193940" }
+fernui-core = { git = "https://gitlab.com/Xapphire13/fernui.git", rev = "b39f0167d62b11798ce117e0beab7bb644193940" }
+lucide = { package = "fernui-lucide", git = "https://gitlab.com/Xapphire13/fernui.git", rev = "b39f0167d62b11798ce117e0beab7bb644193940" }
