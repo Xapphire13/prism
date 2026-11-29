@@ -508,6 +508,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fernui-lucide"
+version = "0.0.1"
+dependencies = [
+ "fernui-core",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1841,6 +1848,7 @@ name = "prism"
 version = "0.0.1"
 dependencies = [
  "fernui",
+ "fernui-lucide",
  "prism-dom",
  "prism-paint",
 ]
