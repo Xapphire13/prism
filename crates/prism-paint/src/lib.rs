@@ -1,1 +1,394 @@
 //! Display lists, and painting them into a Vello scene.
+//!
+//! [`DisplayList::build`] flattens a [`PageLayout`] into backgrounds,
+//! borders, glyph runs and list markers in paint order;
+//! [`DisplayList::paint`] draws them into a [`vello::Scene`] at any
+//! offset and scale.
+
+use fernui_core::vello::kurbo::{Affine, BezPath, Cap, Circle, Line, Point, Stroke};
+use fernui_core::vello::peniko::{self, Fill};
+use fernui_core::vello::{self, Scene};
+use prism_css::{BorderSide, BorderStyle, Color, Edges};
+use prism_layout::parley::{FontData, PositionedLayoutItem};
+use prism_layout::{
+    BoxFragment, Fragment, Layout, MarkerKind, PageLayout, Rect, TextBrush, TextFragment,
+};
+
+/// What to draw for a page, in paint order.
+#[derive(Debug, Default)]
+pub struct DisplayList {
+    pub items: Vec<DisplayItem>,
+    /// The canvas background, which the viewer paints across its whole
+    /// viewport, over its default white. Transparent if the page sets none.
+    pub canvas_background: Color,
+}
+
+/// One drawing operation.
+#[derive(Debug)]
+pub enum DisplayItem {
+    FillRect {
+        rect: Rect,
+        color: Color,
+    },
+    /// The borders of a box whose border box is `rect`. `left` and `right`
+    /// are false for pieces of an inline element that continue from or
+    /// onto another line.
+    Border {
+        rect: Rect,
+        sides: Edges<BorderSide>,
+        left: bool,
+        right: bool,
+    },
+    Glyphs(GlyphRun),
+    /// A circle in `rect`, filled, or outlined `stroke` px wide.
+    Ellipse {
+        rect: Rect,
+        color: Color,
+        stroke: Option<f32>,
+    },
+}
+
+/// Glyphs in one font, size and color, positioned on the page.
+#[derive(Debug)]
+pub struct GlyphRun {
+    pub font: FontData,
+    pub font_size: f32,
+    /// The font's variation coordinates, normalized.
+    pub coords: Vec<i16>,
+    /// The synthetic oblique angle in degrees, for fonts without an italic.
+    pub skew: Option<f32>,
+    pub color: Color,
+    pub glyphs: Vec<vello::Glyph>,
+}
+
+impl DisplayList {
+    /// The display list for `layout`.
+    pub fn build(layout: &PageLayout) -> Self {
+        let mut list = Self {
+            items: Vec::new(),
+            canvas_background: layout.canvas_background,
+        };
+        if let Some(root) = &layout.root {
+            list.push_box(root);
+        }
+        list
+    }
+
+    fn push_box(&mut self, fragment: &BoxFragment) {
+        if !fragment.background.is_transparent() {
+            self.items.push(DisplayItem::FillRect {
+                rect: fragment.border_rect,
+                color: fragment.background,
+            });
+        }
+        if has_border(&fragment.border) {
+            self.items.push(DisplayItem::Border {
+                rect: fragment.border_rect,
+                sides: fragment.border,
+                left: true,
+                right: true,
+            });
+        }
+        for child in &fragment.children {
+            match child {
+                Fragment::Box(child) => self.push_box(child),
+                Fragment::Text(text) => self.push_text(text),
+                Fragment::Marker(marker) => match &marker.kind {
+                    MarkerKind::Disc(rect) | MarkerKind::Square(rect) => {
+                        self.items
+                            .push(if matches!(marker.kind, MarkerKind::Disc(_)) {
+                                DisplayItem::Ellipse {
+                                    rect: *rect,
+                                    color: marker.color,
+                                    stroke: None,
+                                }
+                            } else {
+                                DisplayItem::FillRect {
+                                    rect: *rect,
+                                    color: marker.color,
+                                }
+                            });
+                    }
+                    MarkerKind::Circle(rect) => self.items.push(DisplayItem::Ellipse {
+                        rect: *rect,
+                        color: marker.color,
+                        stroke: Some((rect.width / 6.0).max(1.0)),
+                    }),
+                    MarkerKind::Text { origin, layout } => self.push_glyphs(layout, *origin),
+                },
+            }
+        }
+    }
+
+    fn push_text(&mut self, text: &TextFragment) {
+        for inline in &text.inlines {
+            for piece in &inline.rects {
+                if !inline.background.is_transparent() {
+                    self.items.push(DisplayItem::FillRect {
+                        rect: piece.rect,
+                        color: inline.background,
+                    });
+                }
+                if has_border(&inline.border) {
+                    self.items.push(DisplayItem::Border {
+                        rect: piece.rect,
+                        sides: inline.border,
+                        left: piece.first,
+                        right: piece.last,
+                    });
+                }
+            }
+        }
+        self.push_glyphs(&text.layout, text.origin);
+    }
+
+    fn push_glyphs(&mut self, layout: &Layout<TextBrush>, (x, y): (f32, f32)) {
+        for line in layout.lines() {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                    continue;
+                };
+                let color = glyph_run.style().brush.color;
+                if color.is_transparent() {
+                    continue;
+                }
+                let run = glyph_run.run();
+                self.items.push(DisplayItem::Glyphs(GlyphRun {
+                    font: run.font().clone(),
+                    font_size: run.font_size(),
+                    coords: run
+                        .normalized_coords()
+                        .iter()
+                        .map(|c| c.to_bits())
+                        .collect(),
+                    skew: run.synthesis().skew(),
+                    color,
+                    glyphs: glyph_run
+                        .positioned_glyphs()
+                        .map(|g| vello::Glyph {
+                            id: g.id,
+                            x: g.x + x,
+                            y: g.y + y,
+                        })
+                        .collect(),
+                }));
+            }
+        }
+    }
+
+    /// Paints the list into `scene`; `transform` maps page px to the
+    /// scene, e.g. a scroll offset and the display's scale.
+    pub fn paint(&self, scene: &mut Scene, transform: Affine) {
+        for item in &self.items {
+            match item {
+                DisplayItem::FillRect { rect, color } => {
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        to_vello(*color),
+                        None,
+                        &kurbo_rect(*rect),
+                    );
+                }
+                DisplayItem::Border {
+                    rect,
+                    sides,
+                    left,
+                    right,
+                } => paint_border(scene, transform, *rect, sides, *left, *right),
+                DisplayItem::Glyphs(run) => {
+                    let glyph_transform = run
+                        .skew
+                        .map(|angle| Affine::skew(f64::from(angle).to_radians().tan(), 0.0));
+                    scene
+                        .draw_glyphs(&run.font)
+                        .brush(to_vello(run.color))
+                        .transform(transform)
+                        .glyph_transform(glyph_transform)
+                        .font_size(run.font_size)
+                        .normalized_coords(&run.coords)
+                        .draw(Fill::NonZero, run.glyphs.iter().copied());
+                }
+                DisplayItem::Ellipse {
+                    rect,
+                    color,
+                    stroke,
+                } => {
+                    let center = Point::new(
+                        f64::from(rect.x + rect.width / 2.0),
+                        f64::from(rect.y + rect.height / 2.0),
+                    );
+                    let radius = f64::from(rect.width.min(rect.height) / 2.0);
+                    match stroke {
+                        None => scene.fill(
+                            Fill::NonZero,
+                            transform,
+                            to_vello(*color),
+                            None,
+                            &Circle::new(center, radius),
+                        ),
+                        Some(width) => {
+                            let width = f64::from(*width);
+                            scene.stroke(
+                                &Stroke::new(width),
+                                transform,
+                                to_vello(*color),
+                                None,
+                                &Circle::new(center, radius - width / 2.0),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn has_border(border: &Edges<BorderSide>) -> bool {
+    prism_css::Side::ALL.iter().any(|&side| {
+        let side = border.get(side);
+        side.width > 0.0 && !side.style.is_none() && !side.color.is_transparent()
+    })
+}
+
+/// Converts a CSS color to Vello's.
+pub fn to_vello(color: Color) -> peniko::Color {
+    peniko::Color::from_rgba8(color.r, color.g, color.b, color.a)
+}
+
+fn kurbo_rect(rect: Rect) -> vello::kurbo::Rect {
+    vello::kurbo::Rect::new(
+        f64::from(rect.x),
+        f64::from(rect.y),
+        f64::from(rect.right()),
+        f64::from(rect.bottom()),
+    )
+}
+
+/// The color a 3D border style uses on one side: darker on the shadowed
+/// sides, as browsers draw `inset`, `outset`, `groove` and `ridge`.
+fn shade(color: Color, darker: bool) -> Color {
+    let scale = |c: u8| {
+        if darker {
+            (f32::from(c) * 0.55) as u8
+        } else {
+            (f32::from(c) + (255.0 - f32::from(c)) * 0.35) as u8
+        }
+    };
+    Color::rgba(scale(color.r), scale(color.g), scale(color.b), color.a)
+}
+
+/// Draws each side of a border as a trapezoid that meets its neighbours at
+/// mitred corners, or as dashes or dots along its middle.
+fn paint_border(
+    scene: &mut Scene,
+    transform: Affine,
+    rect: Rect,
+    sides: &Edges<BorderSide>,
+    draw_left: bool,
+    draw_right: bool,
+) {
+    let width = |side: &BorderSide, drawn: bool| {
+        if drawn && !side.style.is_none() {
+            f64::from(side.width)
+        } else {
+            0.0
+        }
+    };
+    let (top, right, bottom, left) = (
+        width(&sides.top, true),
+        width(&sides.right, draw_right),
+        width(&sides.bottom, true),
+        width(&sides.left, draw_left),
+    );
+    let outer = kurbo_rect(rect);
+    let inner = vello::kurbo::Rect::new(
+        outer.x0 + left,
+        outer.y0 + top,
+        outer.x1 - right,
+        outer.y1 - bottom,
+    );
+    // Outer and inner corners, clockwise from the top left.
+    let o = [
+        Point::new(outer.x0, outer.y0),
+        Point::new(outer.x1, outer.y0),
+        Point::new(outer.x1, outer.y1),
+        Point::new(outer.x0, outer.y1),
+    ];
+    let i = [
+        Point::new(inner.x0, inner.y0),
+        Point::new(inner.x1, inner.y0),
+        Point::new(inner.x1, inner.y1),
+        Point::new(inner.x0, inner.y1),
+    ];
+    // Side index: 0 top, 1 right, 2 bottom, 3 left; each runs from corner
+    // `k` to corner `k + 1`.
+    let all = [
+        (&sides.top, top),
+        (&sides.right, right),
+        (&sides.bottom, bottom),
+        (&sides.left, left),
+    ];
+    for (k, (side, w)) in all.into_iter().enumerate() {
+        if w <= 0.0 || side.color.is_transparent() {
+            continue;
+        }
+        let (a, b) = (k, (k + 1) % 4);
+        // Top and left are the shadowed sides of an inset border.
+        let top_left = k == 0 || k == 3;
+        let band = |from: f64, to: f64| {
+            // The part of the side from `from` to `to` of its width, outer
+            // edge first.
+            let lerp = |p: Point, q: Point, t: f64| p + (q - p) * t;
+            let mut path = BezPath::new();
+            path.move_to(lerp(o[a], i[a], from));
+            path.line_to(lerp(o[b], i[b], from));
+            path.line_to(lerp(o[b], i[b], to));
+            path.line_to(lerp(o[a], i[a], to));
+            path.close_path();
+            path
+        };
+        let fill = |scene: &mut Scene, color: Color, path: &BezPath| {
+            scene.fill(Fill::NonZero, transform, to_vello(color), None, path);
+        };
+        match side.style {
+            BorderStyle::None | BorderStyle::Hidden => {}
+            BorderStyle::Solid => fill(scene, side.color, &band(0.0, 1.0)),
+            BorderStyle::Double if w >= 3.0 => {
+                fill(scene, side.color, &band(0.0, 1.0 / 3.0));
+                fill(scene, side.color, &band(2.0 / 3.0, 1.0));
+            }
+            BorderStyle::Double => fill(scene, side.color, &band(0.0, 1.0)),
+            BorderStyle::Inset | BorderStyle::Outset => {
+                let darker = top_left == (side.style == BorderStyle::Inset);
+                fill(scene, shade(side.color, darker), &band(0.0, 1.0));
+            }
+            BorderStyle::Groove | BorderStyle::Ridge => {
+                let darker = top_left == (side.style == BorderStyle::Groove);
+                fill(scene, shade(side.color, darker), &band(0.0, 0.5));
+                fill(scene, shade(side.color, !darker), &band(0.5, 1.0));
+            }
+            BorderStyle::Dashed | BorderStyle::Dotted => {
+                // Along the middle of the band, between the inner corners'
+                // projections so dashes don't overlap the neighbours.
+                let mid = |p: Point, q: Point| p + (q - p) * 0.5;
+                let (start, end) = (mid(o[a], i[a]), mid(o[b], i[b]));
+                let dotted = side.style == BorderStyle::Dotted;
+                let (dash, gap) = if dotted { (0.0, 2.0 * w) } else { (2.0 * w, w) };
+                let stroke = Stroke::new(w)
+                    .with_caps(if dotted { Cap::Round } else { Cap::Butt })
+                    .with_dashes(0.0, [dash.max(0.001), gap]);
+                scene.stroke(
+                    &stroke,
+                    transform,
+                    to_vello(side.color),
+                    None,
+                    &Line::new(start, end),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
