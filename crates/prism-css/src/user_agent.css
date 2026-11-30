@@ -78,3 +78,44 @@ dir, menu, ul { list-style-type: disc; }
 
 :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
 :is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square; }
+
+/* Form controls, after the HTML standard's rendering section and the look
+   of the common browsers' controls. */
+input, select, button, textarea {
+  letter-spacing: normal;
+  word-spacing: normal;
+  line-height: normal;
+  text-indent: 0;
+  text-align: left;
+  font: 13.333px system-ui, sans-serif;
+  color: black;
+  appearance: auto;
+}
+input, select, button, textarea { display: inline-block; }
+input[type=hidden i] { display: none !important; }
+input, textarea, select {
+  background-color: white;
+  border: 1px solid #767676;
+}
+input, textarea { padding: 1px 2px; cursor: text; }
+textarea { padding: 2px; font-family: monospace; white-space: pre-wrap; vertical-align: text-bottom; }
+select { padding: 1px 2px; cursor: default; }
+button,
+input:is([type=submit i], [type=reset i], [type=button i]) {
+  padding: 1px 6px;
+  border: 1px solid #767676;
+  background-color: #efefef;
+  text-align: center;
+  cursor: default;
+}
+input:is([type=checkbox i], [type=radio i]) {
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  margin: 3px 3px 3px 4px;
+  border: 1px solid #767676;
+  cursor: default;
+  vertical-align: -2px;
+}
+input[type=radio i] { margin-left: 5px; }
+option, optgroup { display: block; }

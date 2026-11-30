@@ -5,7 +5,12 @@
 use parley::{FontContext, LayoutContext};
 use prism_css::{BoxSizing, ComputedStyle, Edges, LengthPercentageAuto, Position, Side};
 
-use crate::box_tree::{BlockBox, Contents, InlineItem, Marker};
+use crate::box_tree::{BlockBox, Contents, Control, InlineItem, Marker};
+use crate::fragment::ControlMark;
+use prism_css::Appearance;
+
+/// The room a drop-down list leaves at its end for its arrow.
+const SELECT_ARROW_SPACE: f32 = 16.0;
 use crate::fragment::{BoxFragment, Fragment, MarkerFragment, MarkerKind, Rect, TextBrush};
 use crate::inline::{
     AtomicSize, inline_content_widths, layout_inline, layout_line, relative_offset,
@@ -98,10 +103,10 @@ impl BlockLayout<'_> {
         let style = &*block.style;
         let padding = resolve_edges(style, cb_width);
         let border = border_widths(style);
-        let replaced = self.replaced_size(block, cb_width, cb_height);
+        let natural = self.natural_size(block, cb_width, cb_height);
         let (margin_left, content_width) =
-            horizontal(style, cb_width, padding, border, replaced.map(|(w, _)| w));
-        let height = replaced.map(|(_, h)| h);
+            horizontal(style, cb_width, padding, border, natural.map(|(w, _)| w));
+        let height = natural.and_then(|(_, h)| h);
         self.layout_sized(
             block,
             content_width,
@@ -110,6 +115,64 @@ impl BlockLayout<'_> {
             cb_height,
             height,
         )
+    }
+
+    /// The content size of a replaced element or form control, where it
+    /// sizes itself: its width, and its height if it gives one. `None` for
+    /// other boxes, which are sized by their containing block and content.
+    fn natural_size(
+        &mut self,
+        block: &BlockBox,
+        cb_width: f32,
+        cb_height: Option<f32>,
+    ) -> Option<(f32, Option<f32>)> {
+        if let Some((width, height)) = self.replaced_size(block, cb_width, cb_height) {
+            return Some((width, Some(height)));
+        }
+        let control = block.control.as_ref()?;
+        let style = &*block.style;
+        let sizing = Sizing::new(style, resolve_edges(style, cb_width), border_widths(style));
+        let line_height = style
+            .line_height
+            .resolve(style.font_size)
+            .unwrap_or(style.font_size * 1.2);
+        let (width, height) = match control {
+            Control::TextField { size } => (self.char_width(style) * *size as f32, None),
+            Control::Select { labels } => {
+                let widest = labels
+                    .iter()
+                    .map(|label| layout_line(self.layout_cx, self.font_cx, style, label).width())
+                    .fold(0.0, f32::max);
+                let arrow = if style.appearance == Appearance::Auto {
+                    SELECT_ARROW_SPACE
+                } else {
+                    0.0
+                };
+                (widest + arrow, None)
+            }
+            Control::TextArea { cols, rows } => (
+                self.char_width(style) * *cols as f32,
+                Some(line_height * *rows as f32),
+            ),
+            Control::InputButton
+            | Control::Button
+            | Control::Checkbox { .. }
+            | Control::Radio { .. } => return None,
+        };
+        let width = sizing
+            .width(cb_width)
+            .unwrap_or_else(|| sizing.clamp_width(width, cb_width));
+        let height = match sizing.height(cb_height) {
+            Some(_) => None,
+            None => height.map(|h| sizing.clamp_height(h, cb_height)),
+        };
+        Some((sizing.clamp_width(width, cb_width), height))
+    }
+
+    /// The width of a character in `style`'s font, for sizing fields by
+    /// their `size` and `cols`.
+    fn char_width(&mut self, style: &ComputedStyle) -> f32 {
+        layout_line(self.layout_cx, self.font_cx, style, "0").width()
     }
 
     /// The content size of a replaced element, from its own size where its
@@ -304,8 +367,25 @@ impl BlockLayout<'_> {
             }
         }
 
+        // A one-line control is a line tall even with nothing in it.
+        if block.control.as_ref().is_some_and(Control::centres_content)
+            && !matches!(block.control, Some(Control::Button))
+        {
+            content_height =
+                content_height.max(layout_line(self.layout_cx, self.font_cx, style, "0").height());
+        }
+        let natural_height = content_height;
         let content_height =
             explicit_height.unwrap_or_else(|| sizing.clamp_height(content_height, cb_height));
+        // A field or button centres its line down its height.
+        if block.control.as_ref().is_some_and(Control::centres_content)
+            && content_height > natural_height
+        {
+            let dy = (content_height - natural_height) / 2.0;
+            for child in &mut children {
+                child.translate(0.0, dy);
+            }
+        }
         let content_rect = Rect::new(content_x, content_y, content_width, content_height);
         let padding_rect = Rect::new(
             border.left,
@@ -344,6 +424,14 @@ impl BlockLayout<'_> {
             visible: style.visibility.is_visible(),
             clip: style.clips_overflow().then_some(padding_rect),
             background_layers: crate::fragment::BackgroundLayers::of(style),
+            control: match block.control {
+                _ if style.appearance != Appearance::Auto => None,
+                Some(Control::Select { .. }) => Some(ControlMark::SelectArrow),
+                Some(Control::Checkbox { checked }) => Some(ControlMark::Checkbox { checked }),
+                Some(Control::Radio { checked }) => Some(ControlMark::Radio { checked }),
+                _ => None,
+            }
+            .map(|mark| (mark, style.color)),
             image: match &block.contents {
                 Contents::Replaced(replaced) => replaced.image.clone().map(Box::new),
                 _ => None,
@@ -410,8 +498,8 @@ impl BlockLayout<'_> {
 
         // Across.
         let sizing = Sizing::new(style, padding, border);
-        let replaced = self.replaced_size(block, cb.width, Some(cb.height));
-        let width = replaced.map(|(w, _)| w).or_else(|| {
+        let natural = self.natural_size(block, cb.width, Some(cb.height));
+        let width = natural.map(|(w, _)| w).or_else(|| {
             sizing
                 .width(cb.width)
                 .map(|w| sizing.clamp_width(w, cb.width))
@@ -473,7 +561,7 @@ impl BlockLayout<'_> {
             }
             _ => None,
         };
-        let stretch = replaced.map(|(_, h)| h).or(stretch);
+        let stretch = natural.and_then(|(_, h)| h).or(stretch);
         let mut laid = self.layout_sized(block, width, 0.0, cb.width, Some(cb.height), stretch);
         let height = laid.fragment.border_rect.height;
         let top = match (top, bottom) {
@@ -492,13 +580,16 @@ impl BlockLayout<'_> {
     /// The min-content and max-content widths of `block`'s content box.
     pub(crate) fn intrinsic_widths(&mut self, block: &BlockBox) -> (f32, f32) {
         match &block.contents {
+            Contents::Inline(_) if let Some((width, _)) = self.natural_size(block, 0.0, None) => {
+                (width, width)
+            }
             Contents::Inline(items) => {
                 let mut sizes = Vec::new();
                 self.atomic_contributions(items, &mut sizes);
                 inline_content_widths(self.layout_cx, self.font_cx, &block.style, items, &sizes)
             }
             Contents::Replaced(_) => {
-                let width = self.replaced_size(block, 0.0, None).map_or(0.0, |(w, _)| w);
+                let width = self.natural_size(block, 0.0, None).map_or(0.0, |(w, _)| w);
                 (width, width)
             }
             Contents::Blocks(blocks) => {
@@ -533,8 +624,8 @@ impl BlockLayout<'_> {
                     let border = border_widths(style);
                     let chrome = padding.left + padding.right + border.left + border.right;
                     let sizing = Sizing::new(style, padding, border);
-                    let replaced = self.replaced_size(block, cb_width, None);
-                    let width = match replaced.map(|(w, _)| w).or_else(|| sizing.width(cb_width)) {
+                    let natural = self.natural_size(block, cb_width, None);
+                    let width = match natural.map(|(w, _)| w).or_else(|| sizing.width(cb_width)) {
                         Some(width) => width,
                         None => {
                             let (min, max) = self.intrinsic_widths(block);
@@ -542,12 +633,13 @@ impl BlockLayout<'_> {
                         }
                     };
                     let width = sizing.clamp_width(width, cb_width);
-                    let height = replaced.map(|(_, h)| h);
+                    let height = natural.and_then(|(_, h)| h);
                     let mut laid = self.layout_sized(block, width, ml, cb_width, None, height);
                     let fragment = &laid.fragment;
                     // A box that clips its content has its baseline at its
                     // bottom margin edge, as does one with no lines.
-                    let baseline = (!style.clips_overflow())
+                    // A form control's baseline is its text's, though it clips.
+                    let baseline = (!style.clips_overflow() || block.control.is_some())
                         .then(|| fragment.last_baseline())
                         .flatten()
                         .map(|baseline| mt + baseline);

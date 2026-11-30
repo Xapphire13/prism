@@ -84,6 +84,9 @@ pub(crate) struct AtomicSize {
     pub vertical_align: prism_css::VerticalAlign,
 }
 
+/// The color of a text field's placeholder text.
+const PLACEHOLDER_COLOR: prism_css::Color = prism_css::Color::rgb(0x75, 0x75, 0x75);
+
 /// The bit marking an inline box as an atomic inline.
 const ATOMIC: u64 = 1 << 62;
 
@@ -148,6 +151,7 @@ pub(crate) fn layout_inline<'b, 'a>(
     let mut spans = Vec::new();
     let mut placeholders = Vec::new();
     Pushed {
+        container,
         spans: &mut spans,
         placeholders: &mut placeholders,
         atomics,
@@ -244,6 +248,8 @@ fn edge_id(index: usize, end: bool) -> u64 {
 /// Pushes inline items into a Parley tree, keeping track of the spans,
 /// out-of-flow placeholders and atomic inlines it meets.
 struct Pushed<'s, 'b, 'a> {
+    /// The style of the block the items are in.
+    container: &'s ComputedStyle,
     spans: &'s mut Vec<Span>,
     placeholders: &'s mut Vec<&'b BlockBox<'a>>,
     /// The sizes of the atomic inlines, in tree order.
@@ -265,6 +271,14 @@ impl<'b, 'a> Pushed<'_, 'b, 'a> {
         for item in items {
             match item {
                 InlineItem::Text(text) => builder.push_text(text),
+                InlineItem::Placeholder(text) => {
+                    let mut style =
+                        text_style(self.container, parent.map(|p| p as u32), decorations);
+                    style.brush.color = PLACEHOLDER_COLOR;
+                    builder.push_style_span(style);
+                    builder.push_text(text);
+                    builder.pop_style_span();
+                }
                 InlineItem::OutOfFlow(block) => {
                     builder.push_inline_box(edge_box(
                         PLACEHOLDER | self.placeholders.len() as u64,
@@ -572,6 +586,7 @@ pub(crate) fn inline_content_widths(
     let mut spans = Vec::new();
     let mut placeholders = Vec::new();
     Pushed {
+        container,
         spans: &mut spans,
         placeholders: &mut placeholders,
         atomics,

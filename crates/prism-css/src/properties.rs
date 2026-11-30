@@ -11,6 +11,7 @@ use crate::background::{
 };
 use crate::color::{SpecifiedColor, parse_color};
 use crate::custom::UnparsedValue;
+use crate::values::{Appearance, BoxSizing, appearance_keyword, box_sizing_keyword};
 use crate::values::{
     BorderStyle, Cursor, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType,
     Overflow, Position, Side, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength,
@@ -22,7 +23,6 @@ use crate::values::{
     parse_vertical_align, parse_z_index, position_keyword, text_align_keyword,
     text_decoration_style_keyword, visibility_keyword, white_space_keyword,
 };
-use crate::values::{BoxSizing, box_sizing_keyword};
 
 /// A supported longhand property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,6 +69,7 @@ pub(crate) enum LonghandId {
     BackgroundPosition,
     BackgroundSize,
     BackgroundRepeat,
+    Appearance,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -76,7 +77,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 60;
+    pub(crate) const COUNT: usize = 61;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -144,6 +145,7 @@ impl LonghandId {
             Self::BackgroundPosition,
             Self::BackgroundSize,
             Self::BackgroundRepeat,
+            Self::Appearance,
         ]
     };
 
@@ -193,6 +195,7 @@ impl LonghandId {
             Self::BackgroundPosition => 57,
             Self::BackgroundSize => 58,
             Self::BackgroundRepeat => 59,
+            Self::Appearance => 60,
         }
     }
 
@@ -261,6 +264,7 @@ pub(crate) enum SpecifiedValue {
     BackgroundPositions(Arc<[SpecifiedPosition]>),
     BackgroundSizes(Arc<[SpecifiedSize]>),
     BackgroundRepeats(Arc<[BackgroundRepeat]>),
+    Appearance(Appearance),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -302,6 +306,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         "background-position" => one(L::BackgroundPosition),
         "background-size" | "-webkit-background-size" => one(L::BackgroundSize),
         "background-repeat" => one(L::BackgroundRepeat),
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => one(L::Appearance),
         "width" => one(L::Width),
         "height" => one(L::Height),
         "font-size" => one(L::FontSize),
@@ -539,6 +544,7 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
         L::BackgroundPosition => SpecifiedValue::BackgroundPositions(list(input, parse_position)?),
         L::BackgroundSize => SpecifiedValue::BackgroundSizes(list(input, parse_size)?),
         L::BackgroundRepeat => SpecifiedValue::BackgroundRepeats(list(input, parse_repeat)?),
+        L::Appearance => SpecifiedValue::Appearance(parse_keyword(input, appearance_keyword)?),
         L::MinWidth | L::MinHeight | L::MaxWidth | L::MaxHeight => {
             // `auto` for minimums and `none` for maximums both mean no
             // limit; content-based keywords count as no limit too.

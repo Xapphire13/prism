@@ -177,6 +177,27 @@ pub enum VerticalAlign {
     Length(f32),
 }
 
+/// Whether a form control draws itself as the platform's control (`auto`)
+/// or as a plain box the page styles (`none`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Appearance {
+    #[default]
+    Auto,
+    None,
+}
+
+pub(crate) fn appearance_keyword(name: &str) -> Option<Appearance> {
+    Some(match name {
+        "none" => Appearance::None,
+        // Every widget keyword (`button`, `textfield`, `menulist`…) means
+        // the control's own look.
+        "auto" | "button" | "textfield" | "menulist" | "menulist-button" | "searchfield"
+        | "textarea" | "checkbox" | "radio" | "push-button" | "square-button" | "listbox"
+        | "meter" | "progress-bar" | "slider-horizontal" | "window" => Appearance::Auto,
+        _ => return None,
+    })
+}
+
 /// Which box `width` and `height` size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BoxSizing {

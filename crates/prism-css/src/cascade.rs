@@ -669,6 +669,9 @@ impl Context<'_> {
             (L::BackgroundRepeat, SpecifiedValue::BackgroundRepeats(repeats)) => {
                 style.background_repeat = repeats.clone();
             }
+            (L::Appearance, SpecifiedValue::Appearance(appearance)) => {
+                style.appearance = *appearance;
+            }
             (L::MinWidth, SpecifiedValue::Length(length)) => {
                 style.min_width = self.length_percentage_auto(style, *length);
             }
@@ -761,5 +764,6 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::BackgroundPosition => style.background_position = source.background_position.clone(),
         L::BackgroundSize => style.background_size = source.background_size.clone(),
         L::BackgroundRepeat => style.background_repeat = source.background_repeat.clone(),
+        L::Appearance => style.appearance = source.appearance,
     }
 }

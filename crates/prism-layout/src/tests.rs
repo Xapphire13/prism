@@ -1047,3 +1047,49 @@ fn absolutely_positioned_images_use_their_natural_size() {
     );
     assert_eq!(rect(laid.get("a")), (7.0, 5.0, 30.0, 40.0));
 }
+
+// Form controls.
+
+#[test]
+fn text_fields_size_by_characters_and_centre_their_line() {
+    let laid = Laid::new(
+        &page(
+            "input { font-size: 10px; padding: 0; border: 0 } #tall { height: 50px }",
+            "<input id=a><input id=b size=5><input id=empty value=''><input id=tall value=x>",
+        ),
+        800.0,
+    );
+    let (a, b) = (laid.get("a").border_rect, laid.get("b").border_rect);
+    assert!(approx(a.width, b.width * 4.0), "{a:?} {b:?}");
+    // An empty field is still a line tall.
+    let empty = laid.get("empty").border_rect;
+    assert!(empty.height > 8.0, "{empty:?}");
+    // A tall field centres its text.
+    let tall = laid.get("tall");
+    let text = laid.text("tall");
+    let middle = text.origin.1 + text.layout.height() / 2.0;
+    assert!(
+        approx(middle, tall.border_rect.y + 25.0),
+        "{middle} {tall:?}"
+    );
+}
+
+#[test]
+fn buttons_and_selects_size_to_their_labels() {
+    let laid = Laid::new(
+        &page(
+            "* { font-size: 10px }",
+            "<input id=short type=submit value=Go><input id=long type=submit value='Go somewhere far'>\
+             <select id=s><option>a<option>a much longer option</select><input id=c type=checkbox>",
+        ),
+        800.0,
+    );
+    let short = laid.get("short").border_rect.width;
+    let long = laid.get("long").border_rect.width;
+    assert!(long > short * 3.0, "{short} {long}");
+    // The select is as wide as its widest option, whichever is shown.
+    assert!(laid.get("s").border_rect.width > long);
+    let check = laid.get("c").border_rect;
+    assert_eq!((check.width, check.height), (15.0, 15.0));
+    assert!(laid.get("c").control.is_some());
+}

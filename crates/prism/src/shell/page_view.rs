@@ -920,6 +920,7 @@ mod tests {
             "kitchen-sink",
             "links",
             "inline-block",
+            "form-controls",
         ] {
             let (pixels, width, height) = render(name);
             assert!(height > 300, "{name} is only {height}px tall");

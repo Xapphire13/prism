@@ -1494,3 +1494,20 @@ fn background_layers_repeat_shorter_lists() {
     let repeats: Vec<_> = style.background_layers().map(|(_, _, _, r)| r.x).collect();
     assert_eq!(repeats, [Repeat::Repeat, Repeat::NoRepeat, Repeat::Repeat]);
 }
+
+#[test]
+fn form_controls_get_user_agent_styles() {
+    let html = "<input id=text><input id=hidden type=HIDDEN><input id=submit type=submit>\
+                <button id=button>b</button><select id=select style='-webkit-appearance: none'></select>\
+                <input id=check type=checkbox>";
+    let get = |id| style_of(html, id);
+    assert_eq!(get("text").display, Display::InlineBlock);
+    assert_eq!(get("text").font_size, 13.333);
+    assert_eq!(get("text").border.top.width, 1.0);
+    assert_eq!(get("hidden").display, Display::None);
+    assert_eq!(get("submit").text_align, TextAlign::Center);
+    assert_eq!(get("button").background_color, Color::rgb(0xef, 0xef, 0xef));
+    assert_eq!(get("select").appearance, Appearance::None);
+    assert_eq!(get("text").appearance, Appearance::Auto);
+    assert_eq!(get("check").width, px(13.0));
+}

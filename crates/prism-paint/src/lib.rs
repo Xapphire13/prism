@@ -16,8 +16,8 @@ use prism_dom::Url;
 use prism_image::Image;
 use prism_layout::parley::{FontData, GlyphRun as ParleyGlyphRun, PositionedLayoutItem};
 use prism_layout::{
-    BackgroundLayers, BoxFragment, Decoration, Layout, MarkerFragment, MarkerKind, PageLayout,
-    PaintStep, Rect, TextBrush, TextFragment,
+    BackgroundLayers, BoxFragment, ControlMark, Decoration, Layout, MarkerFragment, MarkerKind,
+    PageLayout, PaintStep, Rect, TextBrush, TextFragment,
 };
 use std::collections::HashMap;
 
@@ -75,6 +75,12 @@ pub enum DisplayItem {
         rect: Rect,
         image: peniko::ImageBrush,
     },
+    /// Straight lines joining `points`, `width` px wide with round ends.
+    Polyline {
+        points: Vec<(f32, f32)>,
+        width: f32,
+        color: Color,
+    },
     /// A circle in `rect`, filled, or outlined `stroke` px wide.
     Ellipse {
         rect: Rect,
@@ -113,6 +119,17 @@ impl DisplayItem {
             // past the rect by a few thicknesses at most.
             Self::TextDecoration { rect, .. } => outset(*rect, rect.height * 3.0),
             Self::Ellipse { rect, stroke, .. } => outset(*rect, stroke.unwrap_or(0.0)),
+            Self::Polyline { points, width, .. } => {
+                let (mut left, mut top) = (f32::INFINITY, f32::INFINITY);
+                let (mut right, mut bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+                for &(x, y) in points {
+                    left = left.min(x);
+                    right = right.max(x);
+                    top = top.min(y);
+                    bottom = bottom.max(y);
+                }
+                outset(Rect::new(left, top, right - left, bottom - top), *width)
+            }
             // Layers must always pair up, so they're never left out.
             Self::PushClip(_) | Self::PushOpacity(_) | Self::Pop => Rect::new(-1e9, -1e9, 2e9, 2e9),
         }
@@ -155,6 +172,9 @@ impl DisplayList {
             match step {
                 PaintStep::Box { fragment, .. } => {
                     list.push_box(fragment, &mut brushes);
+                    if let Some((mark, color)) = fragment.control {
+                        list.push_control(fragment, mark, color);
+                    }
                     if let Some(url) = &fragment.image
                         && fragment.content_rect.width > 0.0
                         && fragment.content_rect.height > 0.0
@@ -259,6 +279,60 @@ impl DisplayList {
         if reaches_out {
             self.items.insert(start, DisplayItem::PushClip(clip));
             self.items.push(DisplayItem::Pop);
+        }
+    }
+
+    /// What a form control draws over its box: a drop-down's arrow, or a
+    /// checkbox or radio button's state.
+    fn push_control(&mut self, fragment: &BoxFragment, mark: ControlMark, color: Color) {
+        const CHECKED: Color = Color::rgb(0x00, 0x75, 0xff);
+        let content = fragment.content_rect;
+        let inner = fragment.padding_rect;
+        match mark {
+            ControlMark::SelectArrow => {
+                // A small chevron, centred in the space left at the end.
+                let cx = content.right() - 7.0;
+                let cy = content.y + content.height / 2.0;
+                self.items.push(DisplayItem::Polyline {
+                    points: vec![
+                        (cx - 3.5, cy - 1.75),
+                        (cx, cy + 1.75),
+                        (cx + 3.5, cy - 1.75),
+                    ],
+                    width: 1.25,
+                    color,
+                });
+            }
+            ControlMark::Checkbox { checked: true } => {
+                self.items.push(DisplayItem::FillRect {
+                    rect: fragment.border_rect,
+                    color: CHECKED,
+                });
+                let (x, y, w, h) = (inner.x, inner.y, inner.width, inner.height);
+                self.items.push(DisplayItem::Polyline {
+                    points: vec![
+                        (x + w * 0.22, y + h * 0.52),
+                        (x + w * 0.42, y + h * 0.72),
+                        (x + w * 0.78, y + h * 0.3),
+                    ],
+                    width: (w / 7.0).max(1.5),
+                    color: Color::WHITE,
+                });
+            }
+            ControlMark::Radio { checked: true } => {
+                let inset = inner.width.min(inner.height) * 0.25;
+                self.items.push(DisplayItem::Ellipse {
+                    rect: Rect::new(
+                        inner.x + inset,
+                        inner.y + inset,
+                        inner.width - inset * 2.0,
+                        inner.height - inset * 2.0,
+                    ),
+                    color: CHECKED,
+                    stroke: None,
+                });
+            }
+            ControlMark::Checkbox { checked: false } | ControlMark::Radio { checked: false } => {}
         }
     }
 
@@ -472,6 +546,25 @@ impl DisplayList {
                         * Affine::translate((f64::from(rect.x), f64::from(rect.y)))
                         * Affine::scale_non_uniform(scale_x, scale_y);
                     scene.draw_image(image, placed);
+                }
+                DisplayItem::Polyline {
+                    points,
+                    width,
+                    color,
+                } => {
+                    let mut path = BezPath::new();
+                    for (i, &(x, y)) in points.iter().enumerate() {
+                        let point = Point::new(f64::from(x), f64::from(y));
+                        if i == 0 {
+                            path.move_to(point);
+                        } else {
+                            path.line_to(point);
+                        }
+                    }
+                    let stroke = Stroke::new(f64::from(*width))
+                        .with_caps(Cap::Round)
+                        .with_join(fernui_core::vello::kurbo::Join::Round);
+                    scene.stroke(&stroke, transform, to_vello(*color), None, &path);
                 }
                 DisplayItem::Gradient {
                     rect,

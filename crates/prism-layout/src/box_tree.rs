@@ -12,6 +12,8 @@ use crate::fragment::TextDecorations;
 pub(crate) struct BlockBox<'a> {
     /// `None` for an anonymous block wrapping inline content.
     pub node: Option<NodeId>,
+    /// For a form control: what kind it is.
+    pub control: Option<Control>,
     pub style: Cow<'a, ComputedStyle>,
     pub contents: Contents<'a>,
     /// For list items: the marker to draw, already numbered.
@@ -30,6 +32,45 @@ pub(crate) enum Contents<'a> {
     Replaced(Replaced),
 }
 
+/// A form control, which draws or sizes itself in its own way.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Control {
+    /// A one-line text field, `size` characters wide.
+    TextField {
+        size: u32,
+    },
+    /// An `<input>` button, sized by its label.
+    InputButton,
+    /// A `<button>`, whose content is centred down it.
+    Button,
+    /// A drop-down list, as wide as its widest option.
+    Select {
+        labels: Vec<String>,
+    },
+    /// A multi-line text field, `cols` characters by `rows` lines.
+    TextArea {
+        cols: u32,
+        rows: u32,
+    },
+    Checkbox {
+        checked: bool,
+    },
+    Radio {
+        checked: bool,
+    },
+}
+
+impl Control {
+    /// Whether the control's one line of content is centred down it, as
+    /// browsers centre the text in a tall field or button.
+    pub(crate) fn centres_content(&self) -> bool {
+        matches!(
+            self,
+            Self::TextField { .. } | Self::InputButton | Self::Button | Self::Select { .. }
+        )
+    }
+}
+
 /// What a replaced element shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Replaced {
@@ -39,7 +80,9 @@ pub(crate) struct Replaced {
 }
 
 pub(crate) enum InlineItem<'a> {
-    Text(&'a str),
+    Text(Cow<'a, str>),
+    /// A text field's placeholder, drawn in grey.
+    Placeholder(String),
     /// An inline element and its content.
     Span {
         node: NodeId,
@@ -109,8 +152,31 @@ impl<'a> Builder<'a> {
         if let Some(replaced) = self.replaced(node) {
             return BlockBox {
                 node: Some(node),
+                control: None,
                 style,
                 contents: Contents::Replaced(replaced),
+                marker,
+                decorations,
+            };
+        }
+        let element = self.document.node(node).as_element();
+        if let Some((control, contents)) = element.and_then(|e| control_of(self.document, node, e))
+        {
+            // One-line controls don't wrap, and clip what doesn't fit.
+            let style = if matches!(control, Control::TextArea { .. } | Control::Button) {
+                style
+            } else {
+                let mut owned = style.into_owned();
+                owned.white_space = WhiteSpace::Nowrap;
+                owned.overflow_x = prism_css::Overflow::Hidden;
+                owned.overflow_y = prism_css::Overflow::Hidden;
+                Cow::Owned(owned)
+            };
+            return BlockBox {
+                node: Some(node),
+                control: Some(control),
+                style,
+                contents,
                 marker,
                 decorations,
             };
@@ -119,7 +185,9 @@ impl<'a> Builder<'a> {
         let mut ordinal = list_start(self.document, node);
         for child in self.document.children(node) {
             match &self.document.node(child).data {
-                NodeData::Text(text) => children.push(Child::Inline(InlineItem::Text(text))),
+                NodeData::Text(text) => {
+                    children.push(Child::Inline(InlineItem::Text(Cow::Borrowed(text))));
+                }
                 NodeData::Element(element) => {
                     let Some(child_style) = self.styles.get(child) else {
                         continue;
@@ -165,7 +233,7 @@ impl<'a> Builder<'a> {
                                 TextDecorations::NONE,
                             )))));
                         }
-                        Display::Inline if is_replaced(element) => {
+                        Display::Inline if is_atomic_element(element) => {
                             children.push(Child::Inline(InlineItem::Atomic(Box::new(self.block(
                                 child,
                                 Cow::Borrowed(child_style),
@@ -222,6 +290,9 @@ impl<'a> Builder<'a> {
             };
         BlockBox {
             node: Some(node),
+            control: element
+                .filter(|e| e.is_html("button"))
+                .map(|_| Control::Button),
             style,
             contents,
             marker,
@@ -255,6 +326,7 @@ impl<'a> Builder<'a> {
             }
             blocks.push(BlockBox {
                 node: None,
+                control: None,
                 style: Cow::Owned(anonymous_style(parent)),
                 contents: Contents::Inline(std::mem::take(run)),
                 marker: None,
@@ -285,7 +357,7 @@ impl<'a> Builder<'a> {
         let mut children = Vec::new();
         for child in self.document.children(node) {
             match &self.document.node(child).data {
-                NodeData::Text(text) => children.push(InlineItem::Text(text)),
+                NodeData::Text(text) => children.push(InlineItem::Text(Cow::Borrowed(text))),
                 NodeData::Element(element) => {
                     let Some(child_style) = self.styles.get(child) else {
                         continue;
@@ -308,7 +380,7 @@ impl<'a> Builder<'a> {
                                 TextDecorations::NONE,
                             ))));
                         }
-                        _ if is_replaced(element) => {
+                        _ if is_atomic_element(element) => {
                             children.push(InlineItem::Atomic(Box::new(self.block(
                                 child,
                                 Cow::Borrowed(child_style),
@@ -381,13 +453,152 @@ fn is_replaced(element: &Element) -> bool {
     element.is_html("img")
 }
 
+/// Whether `element` is laid out as one unit in a line even when it's
+/// `display: inline`: replaced elements and form controls.
+fn is_atomic_element(element: &Element) -> bool {
+    is_replaced(element)
+        || ["input", "select", "textarea", "button"]
+            .iter()
+            .any(|name| element.is_html(name))
+}
+
+/// The control an `<input>`, `<select>` or `<textarea>` is, and the content
+/// it shows. `<button>`s keep their own content, so aren't handled here.
+fn control_of<'a>(
+    document: &'a Document,
+    node: NodeId,
+    element: &'a Element,
+) -> Option<(Control, Contents<'a>)> {
+    let text = |text: String| Contents::Inline(vec![InlineItem::Text(Cow::Owned(text))]);
+    if element.is_html("input") {
+        let kind = element.attr("type").unwrap_or("text").to_ascii_lowercase();
+        let value = element.attr("value");
+        let number = |name: &str, default: u32| {
+            element
+                .attr(name)
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(default)
+        };
+        return Some(match kind.as_str() {
+            "checkbox" => (
+                Control::Checkbox {
+                    checked: element.attr("checked").is_some(),
+                },
+                Contents::Inline(Vec::new()),
+            ),
+            "radio" => (
+                Control::Radio {
+                    checked: element.attr("checked").is_some(),
+                },
+                Contents::Inline(Vec::new()),
+            ),
+            "submit" | "reset" | "button" => {
+                let default = match kind.as_str() {
+                    "submit" => "Submit",
+                    "reset" => "Reset",
+                    _ => "",
+                };
+                (
+                    Control::InputButton,
+                    text(value.unwrap_or(default).to_owned()),
+                )
+            }
+            _ => {
+                let size = number("size", 20);
+                let contents = match value.filter(|v| !v.is_empty()) {
+                    Some(value) if kind == "password" => text("•".repeat(value.chars().count())),
+                    Some(value) => text(value.to_owned()),
+                    None => match element.attr("placeholder").filter(|p| !p.is_empty()) {
+                        Some(placeholder) => Contents::Inline(vec![InlineItem::Placeholder(
+                            placeholder.replace(['\n', '\r'], ""),
+                        )]),
+                        None => Contents::Inline(Vec::new()),
+                    },
+                };
+                (Control::TextField { size }, contents)
+            }
+        });
+    }
+    if element.is_html("select") {
+        let options: Vec<NodeId> = document
+            .descendants(node)
+            .filter(|&id| {
+                document
+                    .node(id)
+                    .as_element()
+                    .is_some_and(|e| e.is_html("option"))
+            })
+            .collect();
+        let label = |id: NodeId| {
+            let option = document.node(id).as_element().expect("an option");
+            match option.attr("label").filter(|l| !l.is_empty()) {
+                Some(label) => label.to_owned(),
+                None => document
+                    .text_content(id)
+                    .split_ascii_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            }
+        };
+        // The last option marked selected, as each one selected unselects
+        // the others; else the first that isn't disabled.
+        let attr = |id: NodeId, name: &str| {
+            document
+                .node(id)
+                .as_element()
+                .is_some_and(|e| e.attr(name).is_some())
+        };
+        let chosen = options
+            .iter()
+            .rev()
+            .find(|&&id| attr(id, "selected"))
+            .or_else(|| options.iter().find(|&&id| !attr(id, "disabled")))
+            .copied();
+        let labels = options.iter().map(|&id| label(id)).collect();
+        let shown = chosen.map(label).unwrap_or_default();
+        return Some((Control::Select { labels }, text(shown)));
+    }
+    if element.is_html("textarea") {
+        let number = |name: &str, default: u32| {
+            element
+                .attr(name)
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(default)
+        };
+        // A newline right after the start tag isn't part of the value.
+        let value = document.text_content(node);
+        let value = value.strip_prefix('\n').unwrap_or(&value).to_owned();
+        let contents = if value.is_empty() {
+            match element.attr("placeholder").filter(|p| !p.is_empty()) {
+                Some(placeholder) => {
+                    Contents::Inline(vec![InlineItem::Placeholder(placeholder.to_owned())])
+                }
+                None => Contents::Inline(Vec::new()),
+            }
+        } else {
+            text(value)
+        };
+        return Some((
+            Control::TextArea {
+                cols: number("cols", 20),
+                rows: number("rows", 2),
+            },
+            contents,
+        ));
+    }
+    None
+}
+
 /// Whether `item` would collapse away entirely.
 fn is_collapsible_space(item: &InlineItem, white_space: WhiteSpace) -> bool {
     match item {
         InlineItem::Text(text) => {
             white_space.collapses_spaces() && text.chars().all(char::is_whitespace)
         }
-        InlineItem::Span { .. }
+        InlineItem::Placeholder(_)
+        | InlineItem::Span { .. }
         | InlineItem::LineBreak(_)
         | InlineItem::OutOfFlow(_)
         | InlineItem::Atomic(_) => false,
@@ -478,6 +689,44 @@ fn roman(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The text the control with id `id` shows.
+    fn control_text(html: &str, id: &str) -> String {
+        let document = Document::parse_html(html);
+        let node = document.element_by_id(id).unwrap();
+        let element = document.node(node).as_element().unwrap();
+        let (_, contents) = control_of(&document, node, element).unwrap();
+        match contents {
+            Contents::Inline(items) => items
+                .iter()
+                .map(|item| match item {
+                    InlineItem::Text(text) => text.to_string(),
+                    InlineItem::Placeholder(text) => format!("[{text}]"),
+                    _ => String::new(),
+                })
+                .collect(),
+            _ => panic!("no inline content"),
+        }
+    }
+
+    #[test]
+    fn controls_show_their_values() {
+        let html = "<select id=a><option>One<option selected>Two<option selected>  Three \n here </select>\
+                    <select id=b><option disabled>Off<option label=Labelled>x</select>\
+                    <select id=empty></select>\
+                    <input id=v value=Hi><input id=p placeholder=Search><input id=pw type=password value=abc>\
+                    <input id=s type=submit><input id=r type=reset value=Clear>\
+                    <textarea id=t>\nfirst\nsecond</textarea>";
+        assert_eq!(control_text(html, "a"), "Three here");
+        assert_eq!(control_text(html, "b"), "Labelled");
+        assert_eq!(control_text(html, "empty"), "");
+        assert_eq!(control_text(html, "v"), "Hi");
+        assert_eq!(control_text(html, "p"), "[Search]");
+        assert_eq!(control_text(html, "pw"), "•••");
+        assert_eq!(control_text(html, "s"), "Submit");
+        assert_eq!(control_text(html, "r"), "Clear");
+        assert_eq!(control_text(html, "t"), "first\nsecond");
+    }
 
     #[test]
     fn numbers_markers() {

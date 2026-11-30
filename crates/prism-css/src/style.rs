@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 use crate::Color;
 use crate::background::{BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize};
 use crate::custom::CustomProperties;
-use crate::values::BoxSizing;
+use crate::values::{Appearance, BoxSizing};
 use crate::values::{
     BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
     LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Overflow, Position,
@@ -81,6 +81,8 @@ pub struct ComputedStyle {
     pub background_position: Arc<[BackgroundPosition]>,
     pub background_size: Arc<[BackgroundSize]>,
     pub background_repeat: Arc<[BackgroundRepeat]>,
+    /// For form controls: whether they draw as the platform's controls.
+    pub appearance: Appearance,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -130,6 +132,7 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     background_position: Arc::new([BackgroundPosition::default()]),
     background_size: Arc::new([BackgroundSize::default()]),
     background_repeat: Arc::new([BackgroundRepeat::default()]),
+    appearance: Appearance::Auto,
     custom_properties: CustomProperties::empty(),
 });
 

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Form controls</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  p { margin: 8px 0; }
+  .search { width: 400px; height: 40px; box-sizing: border-box; padding: 0 12px; font-size: 16px; border: 1px solid #a2a9b1;
+            vertical-align: top; }
+  .go { height: 40px; padding: 0 16px; font-size: 16px; color: white; background: #36c; border: 1px solid #36c;
+        vertical-align: top; }
+  .plain { appearance: none; -webkit-appearance: none; border: 0; background: transparent; color: #54595d;
+           font-size: 14px; width: 120px; padding: 0 8px; }
+</style>
+</head>
+<body>
+<h1>Form controls</h1>
+<p class="intro">Controls drawn as plain boxes with the browser's default sizes. They can't be typed in yet.</p>
+
+<section>
+  <h2>Text fields</h2>
+  <p>Empty: <input> with a value: <input value="Hello"> placeholder: <input placeholder="Search Wikipedia"></p>
+  <p>Narrow (size=5): <input size="5" value="12345"> password: <input type="password" value="secret"></p>
+  <p>Text area: <textarea cols="30" rows="3">Line one
+Line two</textarea></p>
+</section>
+
+<section>
+  <h2>Buttons</h2>
+  <p><button>Button</button> <input type="submit"> <input type="reset"> <input type="button" value="Input button">
+  <button><b>Bold</b> label</button></p>
+</section>
+
+<section>
+  <h2>Choices</h2>
+  <p>Selected option: <select><option>First</option><option selected>Second, selected</option><option>Third</option></select>
+  First by default: <select><option>Alpha</option><option>A much longer option</option></select></p>
+  <p><input type="checkbox"> unchecked <input type="checkbox" checked> checked
+  <input type="radio" name="r"> off <input type="radio" name="r" checked> on</p>
+</section>
+
+<section>
+  <h2>Styled</h2>
+  <p><input class="search" placeholder="A tall field: the text is centred down it"><button class="go">Go</button></p>
+  <p>appearance: none <select class="plain"><option>English</option><option selected>Deutsch</option></select> has no arrow.</p>
+</section>
+</body>
+</html>

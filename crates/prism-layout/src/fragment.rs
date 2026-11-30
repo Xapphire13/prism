@@ -199,6 +199,21 @@ pub struct BoxFragment {
     /// The background images, if it has any, drawn over its background
     /// color.
     pub background_layers: Option<Box<BackgroundLayers>>,
+    /// For a form control that draws itself: what to draw, in what color.
+    pub control: Option<(ControlMark, Color)>,
+}
+
+/// What a form control draws over its box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlMark {
+    /// A drop-down list's arrow, at the end of its content box.
+    SelectArrow,
+    Checkbox {
+        checked: bool,
+    },
+    Radio {
+        checked: bool,
+    },
 }
 
 /// A box's background image layers, as its style gives them.
