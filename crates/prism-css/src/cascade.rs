@@ -482,8 +482,12 @@ fn compute(
             };
         }
     }
-    // Absolutely positioned boxes are blocks.
-    if style.position.is_out_of_flow()
+    // Absolutely positioned boxes don't float, and they and floats are
+    // blocks.
+    if style.position.is_out_of_flow() {
+        style.float = crate::values::Float::None;
+    }
+    if (style.position.is_out_of_flow() || style.float != crate::values::Float::None)
         && matches!(style.display, Display::Inline | Display::InlineBlock)
     {
         style.display = Display::Block;
@@ -672,6 +676,8 @@ impl Context<'_> {
             (L::Appearance, SpecifiedValue::Appearance(appearance)) => {
                 style.appearance = *appearance;
             }
+            (L::Float, SpecifiedValue::Float(float)) => style.float = *float,
+            (L::Clear, SpecifiedValue::Clear(clear)) => style.clear = *clear,
             (L::MinWidth, SpecifiedValue::Length(length)) => {
                 style.min_width = self.length_percentage_auto(style, *length);
             }
@@ -765,5 +771,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::BackgroundSize => style.background_size = source.background_size.clone(),
         L::BackgroundRepeat => style.background_repeat = source.background_repeat.clone(),
         L::Appearance => style.appearance = source.appearance,
+        L::Float => style.float = source.float,
+        L::Clear => style.clear = source.clear,
     }
 }

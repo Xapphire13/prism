@@ -8,6 +8,7 @@
 
 mod block;
 mod box_tree;
+mod floats;
 mod fragment;
 mod hit_test;
 mod inline;
@@ -89,6 +90,8 @@ impl LayoutEngine {
             layout_cx: &mut self.layout_cx,
             font_cx,
             images,
+            floats: Default::default(),
+            origin: (0.0, 0.0),
         };
         let laid = block_layout.layout(&root, width, None);
         // The root's margins don't collapse with anything outside it.

@@ -733,7 +733,8 @@ fn percent_decode(text: &str) -> String {
 }
 
 /// A snapshot of `page` alone, `width` wide and as tall as it lays out in
-/// a window with `appearance`, for comparing pages with other browsers'.
+/// a window with `appearance` (up to 8192 px), for comparing pages with
+/// other browsers'.
 pub fn page_snapshot(page: Rc<Page>, width: f64, appearance: Appearance) -> fernui::Snapshot {
     let media = Media {
         width: width as f32,
@@ -757,7 +758,8 @@ pub fn page_snapshot(page: Rc<Page>, width: f64, appearance: Appearance) -> fern
     let mut snapshot = fernui::Snapshot::new(
         PageCanvas::new(move || page.clone()),
         width,
-        f64::from(height).ceil().max(100.0),
+        // GPUs take textures up to 8192 px; longer pages are cut off.
+        f64::from(height).ceil().clamp(100.0, 8192.0),
         1.0,
     )
     .appearance(appearance);
@@ -921,6 +923,7 @@ mod tests {
             "links",
             "inline-block",
             "form-controls",
+            "floats",
         ] {
             let (pixels, width, height) = render(name);
             assert!(height > 300, "{name} is only {height}px tall");

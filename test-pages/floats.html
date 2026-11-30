@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Floats</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; overflow: hidden; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  p { margin: 0 0 8px; line-height: 1.4; }
+  .pic { float: left; width: 90px; height: 70px; margin: 0 12px 6px 0; background: #90caf9; }
+  .pic.right { float: right; margin: 0 0 6px 12px; background: #ffcc80; }
+  .grid div { float: left; width: 33.33%; height: 50px; box-sizing: border-box; border: 2px solid white; background: #c8e6c9; }
+  .grid .tall { height: 80px; background: #a5d6a7; }
+  .clear { clear: both; background: #f3e5f5; padding: 4px 8px; }
+  .media { overflow: hidden; background: #fff8e1; padding: 6px; }
+  .sidebar { float: left; width: 35%; background: #e3f2fd; padding: 6px; box-sizing: border-box; }
+  .rest { display: inline-block; width: 65%; background: #fce4ec; padding: 6px; box-sizing: border-box; }
+  .tag { float: right; background: #1565c0; color: white; padding: 0 6px; margin-left: 6px; }
+</style>
+</head>
+<body>
+<h1>Floats</h1>
+<p class="intro">Floats move to a side, and the text beside them flows around them.</p>
+
+<section>
+  <h2>Text around floats</h2>
+  <div class="pic"></div>
+  <div class="pic right"></div>
+  <p>This paragraph wraps around a blue box floated left and an orange box floated right. Its lines are shortened
+  while they are level with the floats, and run the full width once they are past them. Lorem ipsum dolor sit amet,
+  consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim
+  veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.</p>
+  <p class="clear">clear: both starts below both floats.</p>
+</section>
+
+<section>
+  <h2>A grid of floats</h2>
+  <div class="grid">
+    <div></div><div class="tall"></div><div></div>
+    <div></div><div></div><div></div>
+  </div>
+  <p class="clear">Three to a row; the fourth snags on the taller one above it, as floats do.</p>
+</section>
+
+<section>
+  <h2>Formatting contexts</h2>
+  <div class="pic"></div>
+  <div class="media">A box with overflow: hidden sits beside the float instead of under it.</div>
+  <p style="clear: left; margin-top: 8px">A float in a line: <span class="tag">tag</span> the tag floats to the
+  right of this paragraph, starting on the line it's in.</p>
+  <div><div class="sidebar">35% sidebar, floated</div><div class="rest">An inline-block, 65% wide, fits beside it on the line.</div></div>
+</section>
+</body>
+</html>

@@ -177,6 +177,58 @@ pub enum VerticalAlign {
     Length(f32),
 }
 
+/// Which side a box floats to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Float {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+/// Which floats a box moves below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Clear {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
+impl Clear {
+    /// Whether the box moves below floats on `side`.
+    pub fn clears(self, side: Float) -> bool {
+        matches!(
+            (self, side),
+            (Self::Both, Float::Left | Float::Right)
+                | (Self::Left, Float::Left)
+                | (Self::Right, Float::Right)
+        )
+    }
+}
+
+pub(crate) fn float_keyword(name: &str) -> Option<Float> {
+    // Only left-to-right text is supported, so the logical sides map to
+    // the physical ones.
+    Some(match name {
+        "none" => Float::None,
+        "left" | "inline-start" => Float::Left,
+        "right" | "inline-end" => Float::Right,
+        _ => return None,
+    })
+}
+
+pub(crate) fn clear_keyword(name: &str) -> Option<Clear> {
+    Some(match name {
+        "none" => Clear::None,
+        "left" | "inline-start" => Clear::Left,
+        "right" | "inline-end" => Clear::Right,
+        "both" => Clear::Both,
+        _ => return None,
+    })
+}
+
 /// Whether a form control draws itself as the platform's control (`auto`)
 /// or as a plain box the page styles (`none`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

@@ -34,10 +34,10 @@ pub use selector::ElementState;
 pub use style::ComputedStyle;
 pub use stylesheet::Stylesheet;
 pub use values::{
-    Appearance, BorderSide, BorderStyle, BoxSizing, Cursor, Display, Edges, FontFamily, FontStyle,
-    FontWeight, GenericFontFamily, LengthPercentage, LengthPercentageAuto, LineHeight,
-    ListStyleType, Overflow, Position, Side, TextAlign, TextDecorationLine, TextDecorationStyle,
-    VerticalAlign, Visibility, WhiteSpace,
+    Appearance, BorderSide, BorderStyle, BoxSizing, Clear, Cursor, Display, Edges, Float,
+    FontFamily, FontStyle, FontWeight, GenericFontFamily, LengthPercentage, LengthPercentageAuto,
+    LineHeight, ListStyleType, Overflow, Position, Side, TextAlign, TextDecorationLine,
+    TextDecorationStyle, VerticalAlign, Visibility, WhiteSpace,
 };
 
 #[cfg(test)]

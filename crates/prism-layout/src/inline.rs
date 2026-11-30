@@ -12,7 +12,9 @@ use prism_css::{BorderSide, ComputedStyle, Edges, GenericFontFamily, TextAlign, 
 use prism_dom::NodeId;
 
 use crate::box_tree::{BlockBox, InlineItem};
+use crate::floats::Floats;
 use crate::fragment::{InlineFragment, InlineRect, Rect, TextBrush, TextDecorations, TextFragment};
+use parley::YieldData;
 
 /// An inline element's box metrics, resolved to px.
 struct Span {
@@ -69,7 +71,32 @@ pub(crate) struct InlineLayout<'b, 'a> {
     /// Where each atomic inline's margin box goes, by its index in the
     /// sizes given, relative to the text's top-left.
     pub atomics: Vec<(usize, f32, f32)>,
+    /// Where each float's margin box goes, likewise.
+    pub floats: Vec<(usize, f32, f32)>,
 }
+
+/// A float in inline content, already laid out: its margin box's size.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FloatSize {
+    pub side: prism_css::Float,
+    pub clear: prism_css::Clear,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// What the lines hold besides text, and where they go: the sizes of
+/// their atomic inlines and floats, laid out already, the floats already
+/// placed in the formatting context they flow around, and where the lines'
+/// top-left is in it.
+pub(crate) struct LineContext<'f> {
+    pub atomics: &'f [AtomicSize],
+    pub floats: &'f mut Floats,
+    pub origin: (f32, f32),
+    pub float_sizes: &'f [FloatSize],
+}
+
+/// The bit marking an inline box as a float.
+const FLOAT: u64 = 1 << 61;
 
 /// An atomic inline (an inline-block), already laid out: what the line
 /// needs to know to place it.
@@ -90,10 +117,10 @@ const PLACEHOLDER_COLOR: prism_css::Color = prism_css::Color::rgb(0x75, 0x75, 0x
 /// The bit marking an inline box as an atomic inline.
 const ATOMIC: u64 = 1 << 62;
 
-/// Whether an inline box id is a span's edge, rather than a placeholder
-/// or atomic inline.
+/// Whether an inline box id is a span's edge, rather than a placeholder,
+/// atomic inline or float.
 pub(crate) fn is_edge(id: u64) -> bool {
-    id & (PLACEHOLDER | ATOMIC) == 0
+    id & (PLACEHOLDER | ATOMIC | FLOAT) == 0
 }
 
 /// Parley's vertical alignment for a computed `vertical-align`.
@@ -143,9 +170,15 @@ pub(crate) fn layout_inline<'b, 'a>(
     container: &ComputedStyle,
     decorations: TextDecorations,
     items: &'b [InlineItem<'a>],
-    atomics: &[AtomicSize],
+    context: LineContext,
     width: f32,
 ) -> InlineLayout<'b, 'a> {
+    let LineContext {
+        atomics,
+        floats,
+        origin,
+        float_sizes: sizes,
+    } = context;
     let root = text_style(container, None, decorations);
     let mut builder = layout_cx.tree_builder(font_cx, 1.0, true, &root);
     let mut spans = Vec::new();
@@ -156,10 +189,28 @@ pub(crate) fn layout_inline<'b, 'a>(
         placeholders: &mut placeholders,
         atomics,
         next_atomic: 0,
+        next_float: 0,
     }
     .items(&mut builder, items, None, decorations, width);
     let (mut layout, text) = builder.build();
     if text.is_empty() {
+        // Floats in otherwise empty content go where its first line would.
+        let placed = sizes
+            .iter()
+            .enumerate()
+            .map(|(index, size)| {
+                let (x, y) = floats.place(
+                    size.side,
+                    size.clear,
+                    size.width,
+                    size.height,
+                    origin.1,
+                    origin.0,
+                    origin.0 + width,
+                );
+                (index, x - origin.0, y - origin.1)
+            })
+            .collect();
         return InlineLayout {
             text: None,
             out_of_flow: placeholders
@@ -167,6 +218,7 @@ pub(crate) fn layout_inline<'b, 'a>(
                 .map(|block| (block, 0.0, 0.0))
                 .collect(),
             atomics: Vec::new(),
+            floats: placed,
         };
     }
     layout.set_alignment(
@@ -182,7 +234,16 @@ pub(crate) fn layout_inline<'b, 'a>(
     if indent != 0.0 {
         layout.set_text_indent(indent, parley::IndentOptions::default());
     }
-    layout.break_all_lines(Some(width));
+    let placed_floats = if floats.is_empty() && sizes.is_empty() {
+        layout.break_all_lines(Some(width));
+        Vec::new()
+    } else {
+        let line_height = container
+            .line_height
+            .resolve(container.font_size)
+            .unwrap_or(container.font_size * 1.2);
+        break_around_floats(&mut layout, floats, origin, sizes, width, line_height)
+    };
     // Each span's offset, with those of the spans around it.
     let mut span_offsets: Vec<(f32, f32)> = Vec::with_capacity(spans.len());
     for span in &spans {
@@ -217,7 +278,71 @@ pub(crate) fn layout_inline<'b, 'a>(
         }),
         out_of_flow,
         atomics: placed,
+        floats: placed_floats,
     }
+}
+
+/// Breaks `layout`'s lines in a box `width` wide whose top-left is at
+/// `origin` in a formatting context with `floats`: each line is as wide as
+/// the space beside the floats it's level with over `line_height`, the
+/// height it's expected to have. The floats in the lines (`sizes`) are
+/// placed as they're met. Returns where they went, relative to the box.
+fn break_around_floats(
+    layout: &mut Layout<TextBrush>,
+    floats: &mut Floats,
+    origin: (f32, f32),
+    sizes: &[FloatSize],
+    width: f32,
+    line_height: f32,
+) -> Vec<(usize, f32, f32)> {
+    let (left, right) = (origin.0, origin.0 + width);
+    let mut placed = Vec::new();
+    let mut lines = layout.break_lines();
+    lines.state_mut().set_layout_max_advance(width);
+    // Fits the line at the top of the current line into the space beside
+    // the floats there.
+    let fit = |lines: &mut parley::BreakLines<TextBrush>, floats: &Floats| {
+        let y = origin.1 + lines.state().line_y() as f32;
+        // The line is narrowed by every float it's level with, over the
+        // height it's expected to have.
+        let (start, end) = floats.band(y, line_height, left, right);
+        let state = lines.state_mut();
+        state.set_line_x(start - left);
+        state.set_line_max_advance(end - start);
+    };
+    loop {
+        fit(&mut lines, floats);
+        match lines.break_next() {
+            None => break,
+            Some(YieldData::LineBreak(_)) => {}
+            // No maximum height is set, so lines are never too tall.
+            Some(YieldData::MaxHeightExceeded(_)) => {}
+            Some(YieldData::InlineBoxBreak(data)) => {
+                let index = (data.inline_box_id & !FLOAT) as usize;
+                if let Some(size) = sizes.get(index) {
+                    let y = origin.1 + lines.state().line_y() as f32;
+                    let (x, y) = floats.place(
+                        size.side,
+                        size.clear,
+                        size.width,
+                        size.height,
+                        y,
+                        left,
+                        right,
+                    );
+                    placed.push((index, x - origin.0, y - origin.1));
+                }
+                // Step past the box, which takes no space in the line.
+                lines.state_mut().append_inline_box_to_line(
+                    data.advance,
+                    f32::NEG_INFINITY,
+                    f32::NEG_INFINITY,
+                );
+            }
+        }
+    }
+    lines.finish();
+    placed
 }
 
 /// Lays out one line of `text` in `style`, unwrapped, e.g. for a list
@@ -255,6 +380,7 @@ struct Pushed<'s, 'b, 'a> {
     /// The sizes of the atomic inlines, in tree order.
     atomics: &'s [AtomicSize],
     next_atomic: usize,
+    next_float: usize,
 }
 
 impl<'b, 'a> Pushed<'_, 'b, 'a> {
@@ -285,6 +411,19 @@ impl<'b, 'a> Pushed<'_, 'b, 'a> {
                         0.0,
                     ));
                     self.placeholders.push(block);
+                }
+                InlineItem::Float(_) => {
+                    // Placed by the line breaker when it reaches it.
+                    builder.push_inline_box(InlineBox {
+                        id: FLOAT | self.next_float as u64,
+                        kind: InlineBoxKind::CustomOutOfFlow,
+                        index: 0,
+                        width: 0.0,
+                        height: 0.0,
+                        baseline: None,
+                        vertical_align: Default::default(),
+                    });
+                    self.next_float += 1;
                 }
                 InlineItem::Atomic(_) => {
                     let index = self.next_atomic;
@@ -591,6 +730,7 @@ pub(crate) fn inline_content_widths(
         placeholders: &mut placeholders,
         atomics,
         next_atomic: 0,
+        next_float: 0,
     }
     .items(&mut builder, items, None, TextDecorations::NONE, 0.0);
     let (layout, text) = builder.build();

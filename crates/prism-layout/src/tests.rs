@@ -1093,3 +1093,120 @@ fn buttons_and_selects_size_to_their_labels() {
     assert_eq!((check.width, check.height), (15.0, 15.0));
     assert!(laid.get("c").control.is_some());
 }
+
+// Floats.
+
+#[test]
+fn block_floats_sit_side_by_side_and_clear() {
+    let laid = Laid::new(
+        &page(
+            ".f { float: left; width: 30%; height: 20px } #r { float: right; width: 50px; height: 10px }
+             #c { clear: both; height: 5px } #wrap { overflow: hidden }",
+            "<div id=wrap><div class=f id=a></div><div class=f id=b></div><div class=f id=c3></div>\
+             <div class=f id=d></div><div id=r></div><div id=c></div></div><div id=after></div>",
+        ),
+        200.0,
+    );
+    let near = |id: &str, expected: (f32, f32, f32, f32)| {
+        let r = rect(laid.get(id));
+        assert!(
+            approx(r.0, expected.0)
+                && approx(r.1, expected.1)
+                && approx(r.2, expected.2)
+                && approx(r.3, expected.3),
+            "#{id}: {r:?}"
+        );
+    };
+    near("a", (0.0, 0.0, 60.0, 20.0));
+    near("b", (60.0, 0.0, 60.0, 20.0));
+    near("c3", (120.0, 0.0, 60.0, 20.0));
+    // A fourth doesn't fit beside them.
+    near("d", (0.0, 20.0, 60.0, 20.0));
+    assert_eq!(rect(laid.get("r")), (150.0, 20.0, 50.0, 10.0));
+    // `clear: both` moves below every float.
+    assert_eq!(rect(laid.get("c")).1, 40.0);
+    // The clipping box contains its floats.
+    assert_eq!(laid.get("wrap").border_rect.height, 45.0);
+    assert_eq!(laid.get("after").border_rect.y, 45.0);
+}
+
+#[test]
+fn lines_flow_around_floats() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; font-size: 10px; line-height: 10px } #f { float: left; width: 50px; height: 25px }",
+            "<div id=f></div><p id=p>word word word word word word word word word word word word word \
+             word word word word word word word word word word word word</p>",
+        ),
+        150.0,
+    );
+    let text = laid.text("p");
+    let lines: Vec<_> = text.layout.lines().collect();
+    let start = |line: &parley::Line<TextBrush>| {
+        line.items().next().map(|item| match item {
+            parley::PositionedLayoutItem::GlyphRun(run) => run.offset(),
+            parley::PositionedLayoutItem::InlineBox(b) => b.x,
+        })
+    };
+    // The first three lines start beside the float; later ones at the edge.
+    for line in &lines[..3] {
+        assert!(
+            start(line).is_some_and(|x| approx(x, 50.0)),
+            "{:?}",
+            start(line)
+        );
+    }
+    assert!(start(&lines[3]).is_some_and(|x| approx(x, 0.0)));
+    // The paragraph itself still spans the whole width, under the float.
+    assert_eq!(laid.get("p").border_rect.x, 0.0);
+}
+
+#[test]
+fn floats_in_lines_float_from_their_line() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; font-size: 10px; line-height: 10px } #f { float: right; width: 20px; height: 15px }",
+            "<p>first line of text that wraps here<span id=f></span> and more text</p>",
+        ),
+        200.0,
+    );
+    let f = laid.get("f").border_rect;
+    assert_eq!((f.x, f.width), (180.0, 20.0));
+}
+
+#[test]
+fn formatting_contexts_go_beside_floats() {
+    let laid = Laid::new(
+        &page(
+            "#f { float: left; width: 40px; height: 30px } #bfc { overflow: hidden; height: 10px }",
+            "<div id=f></div><div id=bfc></div>",
+        ),
+        200.0,
+    );
+    assert_eq!(rect(laid.get("bfc")), (40.0, 0.0, 160.0, 10.0));
+}
+
+#[test]
+fn inline_blocks_wrap_beside_floats() {
+    let laid = Laid::new(
+        &page(
+            "#f { float: left; width: 35%; height: 50px } #ib { display: inline-block; width: 65%; height: 40px }",
+            "<div><div id=f></div><div id=ib></div></div>",
+        ),
+        200.0,
+    );
+    assert_eq!(rect(laid.get("ib")).0, 70.0);
+    assert_eq!(rect(laid.get("ib")).1, 0.0);
+}
+
+#[test]
+fn formatting_contexts_too_wide_to_fit_move_below_floats() {
+    let laid = Laid::new(
+        &page(
+            ".f { float: left; width: 33%; height: 30px } #bfc { overflow: hidden; width: 100px; height: 10px }",
+            "<div class=f></div><div class=f></div><div class=f></div><div id=bfc></div>",
+        ),
+        300.0,
+    );
+    assert_eq!(rect(laid.get("bfc")), (0.0, 30.0, 100.0, 10.0));
+}

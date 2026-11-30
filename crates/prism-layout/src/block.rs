@@ -11,9 +11,11 @@ use prism_css::Appearance;
 
 /// The room a drop-down list leaves at its end for its arrow.
 const SELECT_ARROW_SPACE: f32 = 16.0;
+use crate::floats::Floats;
 use crate::fragment::{BoxFragment, Fragment, MarkerFragment, MarkerKind, Rect, TextBrush};
 use crate::inline::{
-    AtomicSize, inline_content_widths, layout_inline, layout_line, relative_offset,
+    AtomicSize, FloatSize, LineContext, inline_content_widths, layout_inline, layout_line,
+    relative_offset,
 };
 
 /// Adjoining vertical margins, which collapse to the largest positive one
@@ -89,6 +91,12 @@ pub(crate) struct BlockLayout<'a> {
     pub layout_cx: &'a mut LayoutContext<TextBrush>,
     pub font_cx: &'a mut FontContext,
     pub images: &'a dyn crate::Images,
+    /// The floats of the block formatting context being laid out.
+    pub floats: Floats,
+    /// Where the next box laid out has its border box's top-left, in that
+    /// formatting context. Set before laying out each child, from where
+    /// it's expected to go.
+    pub origin: (f32, f32),
 }
 
 impl BlockLayout<'_> {
@@ -235,8 +243,12 @@ impl BlockLayout<'_> {
         let content_x = border.left + padding.left;
         let content_y = border.top + padding.top;
         // A box that starts a block formatting context keeps its children's
-        // margins inside it.
+        // margins and floats inside it.
         let contains_margins = establishes_formatting_context(style);
+        let new_context = contains_margins || block.is_float();
+        let outer_floats = new_context.then(|| std::mem::take(&mut self.floats));
+        let origin = if new_context { (0.0, 0.0) } else { self.origin };
+        let content_origin = (origin.0 + content_x, origin.1 + content_y);
         let top_adjoins = border.top == 0.0 && padding.top == 0.0 && !contains_margins;
         let bottom_adjoins = border.bottom == 0.0
             && padding.bottom == 0.0
@@ -256,15 +268,45 @@ impl BlockLayout<'_> {
                 let mut atomics = Vec::new();
                 self.layout_atomics(items, content_width, &mut atomics);
                 let sizes: Vec<AtomicSize> = atomics.iter().map(|a| a.size).collect();
+                let mut inline_floats = Vec::new();
+                self.layout_inline_floats(items, content_width, &mut inline_floats);
+                let float_sizes: Vec<FloatSize> = inline_floats
+                    .iter()
+                    .map(|(_, size, (side, clear))| FloatSize {
+                        side: *side,
+                        clear: *clear,
+                        width: size.width,
+                        height: size.height,
+                    })
+                    .collect();
                 let inline = layout_inline(
                     self.layout_cx,
                     self.font_cx,
                     style,
                     block.decorations,
                     items,
-                    &sizes,
+                    LineContext {
+                        atomics: &sizes,
+                        floats: &mut self.floats,
+                        origin: content_origin,
+                        float_sizes: &float_sizes,
+                    },
                     content_width,
                 );
+                let mut inline_floats: Vec<Option<_>> =
+                    inline_floats.into_iter().map(Some).collect();
+                for (index, x, y) in inline.floats {
+                    let Some((mut laid, _, _)) = inline_floats[index].take() else {
+                        continue;
+                    };
+                    let (dx, dy) = (content_x + x, content_y + y);
+                    laid.fragment.translate(dx, dy);
+                    out_of_flow.extend(laid.out_of_flow.into_iter().map(|mut p| {
+                        p.translate(dx, dy);
+                        p
+                    }));
+                    children.push(Fragment::Box(laid.fragment));
+                }
                 out_of_flow.extend(inline.out_of_flow.into_iter().map(|(block, x, y)| Pending {
                     block,
                     x: content_x + x,
@@ -313,6 +355,31 @@ impl BlockLayout<'_> {
                 // children's top margins still adjoin this box's.
                 let mut at_top = top_adjoins;
                 for child in blocks {
+                    if child.is_float() {
+                        let (mut laid, size) = self.shrink_to_fit(child, content_width);
+                        let line = if at_top {
+                            0.0
+                        } else {
+                            cursor + pending.resolve()
+                        };
+                        let (x, y) = self.floats.place(
+                            child.style.float,
+                            child.style.clear,
+                            size.width,
+                            size.height,
+                            content_origin.1 + line,
+                            content_origin.0,
+                            content_origin.0 + content_width,
+                        );
+                        let (dx, dy) = (x - origin.0, y - origin.1);
+                        laid.fragment.translate(dx, dy);
+                        out_of_flow.extend(laid.out_of_flow.into_iter().map(|mut p| {
+                            p.translate(dx, dy);
+                            p
+                        }));
+                        children.push(Fragment::Box(laid.fragment));
+                        continue;
+                    }
                     if child.is_out_of_flow() {
                         let y = if at_top {
                             0.0
@@ -326,7 +393,61 @@ impl BlockLayout<'_> {
                         });
                         continue;
                     }
-                    let mut laid = self.layout(child, content_width, explicit_height);
+                    // Where the child is expected to go, for its lines to flow
+                    // around floats: its top margin collapses with what's
+                    // pending, and `clear` moves it below floats.
+                    let own_margin =
+                        |m: LengthPercentageAuto| m.resolve(content_width).unwrap_or(0.0);
+                    let mut expected = if at_top {
+                        0.0
+                    } else {
+                        cursor + pending.adjoin(own_margin(child.style.margin.top)).resolve()
+                    };
+                    let cleared = (child.style.clear != prism_css::Clear::None)
+                        .then(|| self.floats.clearance(child.style.clear))
+                        .flatten()
+                        .map(|bottom| bottom - content_origin.1);
+                    if let Some(cleared) = cleared {
+                        expected = expected.max(cleared);
+                    }
+                    // A box that starts its own formatting context goes beside
+                    // floats, not under them.
+                    let mut moved_down = None;
+                    // It moves down past floats until it fits beside them.
+                    let (cb, shift) = if establishes_formatting_context(&child.style)
+                        && !self.floats.is_empty()
+                    {
+                        let needed = self.contribution(child).0;
+                        let start_y = expected;
+                        let fit = loop {
+                            let y = content_origin.1 + expected;
+                            let (start, end) = self.floats.band(
+                                y,
+                                1.0,
+                                content_origin.0,
+                                content_origin.0 + content_width,
+                            );
+                            let full = end - start >= content_width - 0.01;
+                            if full || end - start >= needed {
+                                break (end - start, start - content_origin.0);
+                            }
+                            match self.floats.next_edge_below(y) {
+                                Some(edge) => expected = edge - content_origin.1,
+                                None => break (content_width, 0.0),
+                            }
+                        };
+                        if expected > start_y {
+                            moved_down = Some(expected);
+                        }
+                        fit
+                    } else {
+                        (content_width, 0.0)
+                    };
+                    self.origin = (
+                        content_origin.0 + shift + own_margin(child.style.margin.left),
+                        content_origin.1 + expected,
+                    );
+                    let mut laid = self.layout(child, cb, explicit_height);
                     let y = if laid.collapses_through {
                         if at_top {
                             margin_top = margin_top.adjoin_all(laid.margin_top);
@@ -342,12 +463,26 @@ impl BlockLayout<'_> {
                     } else {
                         cursor + pending.adjoin_all(laid.margin_top).resolve()
                     };
+                    // Clearance puts the child below the floats, whatever its
+                    // margins.
+                    // Moving down past floats is clearance too.
+                    let cleared = match (cleared, moved_down) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                    let y = match cleared {
+                        Some(cleared) if cleared > y => {
+                            at_top = false;
+                            cleared
+                        }
+                        _ => y,
+                    };
                     if !laid.collapses_through {
                         cursor = y + laid.fragment.border_rect.height;
                         pending = laid.margin_bottom;
                         empty = false;
                     }
-                    let (dx, dy) = (content_x + laid.margin_left, content_y + y);
+                    let (dx, dy) = (content_x + shift + laid.margin_left, content_y + y);
                     laid.fragment.translate(dx, dy);
                     out_of_flow.extend(laid.out_of_flow.into_iter().map(|mut p| {
                         p.translate(dx, dy);
@@ -367,6 +502,13 @@ impl BlockLayout<'_> {
             }
         }
 
+        // A formatting context's root is tall enough to hold its floats.
+        if let Some(outer) = outer_floats {
+            if let Some(bottom) = self.floats.bottom() {
+                content_height = content_height.max(bottom - content_y);
+            }
+            self.floats = outer;
+        }
         // A one-line control is a line tall even with nothing in it.
         if block.control.as_ref().is_some_and(Control::centres_content)
             && !matches!(block.control, Some(Control::Button))
@@ -604,6 +746,81 @@ impl BlockLayout<'_> {
         }
     }
 
+    /// Lays out `block` at its own width or else shrunk to fit a containing
+    /// block `cb_width` wide, as inline-blocks and floats are, with its
+    /// margin box's top-left at (0, 0). Returns it, and its margin box's
+    /// size and baseline.
+    fn shrink_to_fit<'b, 'a>(
+        &mut self,
+        block: &'b BlockBox<'a>,
+        cb_width: f32,
+    ) -> (LaidOut<'b, 'a>, AtomicSize) {
+        let style = &*block.style;
+        let margin = |m: LengthPercentageAuto| m.resolve(cb_width).unwrap_or(0.0);
+        let (ml, mr) = (margin(style.margin.left), margin(style.margin.right));
+        let (mt, mb) = (margin(style.margin.top), margin(style.margin.bottom));
+        let padding = resolve_edges(style, cb_width);
+        let border = border_widths(style);
+        let chrome = padding.left + padding.right + border.left + border.right;
+        let sizing = Sizing::new(style, padding, border);
+        let natural = self.natural_size(block, cb_width, None);
+        let width = match natural.map(|(w, _)| w).or_else(|| sizing.width(cb_width)) {
+            Some(width) => width,
+            None => {
+                let (min, max) = self.intrinsic_widths(block);
+                max.min((cb_width - ml - mr - chrome).max(min))
+            }
+        };
+        let width = sizing.clamp_width(width, cb_width);
+        let height = natural.and_then(|(_, h)| h);
+        let mut laid = self.layout_sized(block, width, ml, cb_width, None, height);
+        let fragment = &laid.fragment;
+        // A box that clips its content has its baseline at its bottom margin
+        // edge, as does one with no lines; a form control's baseline is its
+        // text's, though it clips.
+        let baseline = (!style.clips_overflow() || block.control.is_some())
+            .then(|| fragment.last_baseline())
+            .flatten()
+            .map(|baseline| mt + baseline);
+        let size = AtomicSize {
+            width: ml + fragment.border_rect.width + mr,
+            height: mt + fragment.border_rect.height + mb,
+            baseline,
+            vertical_align: style.vertical_align,
+        };
+        laid.fragment.translate(ml, mt);
+        for pending in &mut laid.out_of_flow {
+            pending.translate(ml, mt);
+        }
+        (laid, size)
+    }
+
+    /// Lays out the floats in `items`, in tree order, shrunk to fit a line
+    /// box `cb_width` wide.
+    fn layout_inline_floats<'b, 'a>(
+        &mut self,
+        items: &'b [InlineItem<'a>],
+        cb_width: f32,
+        out: &mut Vec<(
+            LaidOut<'b, 'a>,
+            AtomicSize,
+            (prism_css::Float, prism_css::Clear),
+        )>,
+    ) {
+        for item in items {
+            match item {
+                InlineItem::Span { children, .. } => {
+                    self.layout_inline_floats(children, cb_width, out);
+                }
+                InlineItem::Float(block) => {
+                    let (laid, size) = self.shrink_to_fit(block, cb_width);
+                    out.push((laid, size, (block.style.float, block.style.clear)));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Lays out the atomic inlines in `items`, in tree order, in a line box
     /// `cb_width` wide: each at its own width, or else shrunk to fit.
     fn layout_atomics<'b, 'a>(
@@ -616,43 +833,7 @@ impl BlockLayout<'_> {
             match item {
                 InlineItem::Span { children, .. } => self.layout_atomics(children, cb_width, out),
                 InlineItem::Atomic(block) => {
-                    let style = &*block.style;
-                    let margin = |m: LengthPercentageAuto| m.resolve(cb_width).unwrap_or(0.0);
-                    let (ml, mr) = (margin(style.margin.left), margin(style.margin.right));
-                    let (mt, mb) = (margin(style.margin.top), margin(style.margin.bottom));
-                    let padding = resolve_edges(style, cb_width);
-                    let border = border_widths(style);
-                    let chrome = padding.left + padding.right + border.left + border.right;
-                    let sizing = Sizing::new(style, padding, border);
-                    let natural = self.natural_size(block, cb_width, None);
-                    let width = match natural.map(|(w, _)| w).or_else(|| sizing.width(cb_width)) {
-                        Some(width) => width,
-                        None => {
-                            let (min, max) = self.intrinsic_widths(block);
-                            max.min((cb_width - ml - mr - chrome).max(min))
-                        }
-                    };
-                    let width = sizing.clamp_width(width, cb_width);
-                    let height = natural.and_then(|(_, h)| h);
-                    let mut laid = self.layout_sized(block, width, ml, cb_width, None, height);
-                    let fragment = &laid.fragment;
-                    // A box that clips its content has its baseline at its
-                    // bottom margin edge, as does one with no lines.
-                    // A form control's baseline is its text's, though it clips.
-                    let baseline = (!style.clips_overflow() || block.control.is_some())
-                        .then(|| fragment.last_baseline())
-                        .flatten()
-                        .map(|baseline| mt + baseline);
-                    let size = AtomicSize {
-                        width: ml + fragment.border_rect.width + mr,
-                        height: mt + fragment.border_rect.height + mb,
-                        baseline,
-                        vertical_align: style.vertical_align,
-                    };
-                    laid.fragment.translate(ml, mt);
-                    for pending in &mut laid.out_of_flow {
-                        pending.translate(ml, mt);
-                    }
+                    let (laid, size) = self.shrink_to_fit(block, cb_width);
                     out.push(LaidAtomic { laid, size });
                 }
                 _ => {}

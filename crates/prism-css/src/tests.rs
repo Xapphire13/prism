@@ -1511,3 +1511,11 @@ fn form_controls_get_user_agent_styles() {
     assert_eq!(get("text").appearance, Appearance::Auto);
     assert_eq!(get("check").width, px(13.0));
 }
+
+#[test]
+fn closed_dialogs_are_hidden() {
+    let html = "<dialog id=closed>x</dialog><dialog id=open open>y</dialog>";
+    assert_eq!(style_of(html, "closed").display, Display::None);
+    assert_eq!(style_of(html, "open").display, Display::Block);
+    assert_eq!(style_of(html, "open").position, Position::Absolute);
+}

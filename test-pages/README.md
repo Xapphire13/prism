@@ -25,6 +25,7 @@ cargo run -p prism -- test-pages/kitchen-sink.html
 | `images.html` | `<img>` with PNG and SVG: natural sizes, `width`/`height` attributes, aspect ratio, CSS sizes, block and positioned images, missing images. Images are in `images/`, drawn for these tests. |
 | `backgrounds.html` | `background-image` sprites, tiling, `background-size` (`cover`, `contain`, lengths), `background-position` keywords and edge offsets, the `background` shorthand, and `linear-gradient()`. Compare with another browser. |
 | `form-controls.html` | Text fields (values, placeholders, `size`), text areas, buttons, selects (the `selected` option), checkboxes and radio buttons, tall fields centring their text, and `appearance: none`. Compare with another browser. |
+| `floats.html` | Text flowing around left and right floats, `clear`, a grid of floats snagging, boxes that start a formatting context sitting beside floats, a float within a line, and an inline-block beside a floated sidebar. Compare with another browser. |
 | `links.html` | Pointer interaction: `:hover`/`:active` on elements and ancestors, relative, absolute, fragment, nested and script links, and text decorations. Judge by hovering and clicking. |
 | `kitchen-sink.html` | A realistic article combining all of the above. |
 

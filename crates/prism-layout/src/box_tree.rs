@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use prism_css::{ComputedStyle, Display, ListStyleType, Styles, WhiteSpace};
+use prism_css::{ComputedStyle, Display, Float, ListStyleType, Styles, WhiteSpace};
 use prism_dom::{Document, Element, NodeData, NodeId, Url};
 
 use crate::fragment::TextDecorations;
@@ -99,6 +99,8 @@ pub(crate) enum InlineItem<'a> {
     /// An inline-level block, such as an inline-block, laid out as one unit
     /// in the line.
     Atomic(Box<BlockBox<'a>>),
+    /// A floated box, placed beside the lines from where it's met.
+    Float(Box<BlockBox<'a>>),
 }
 
 /// A list item's marker.
@@ -136,6 +138,11 @@ impl BlockBox<'_> {
     /// Whether the box is out of normal flow: absolutely positioned.
     pub(crate) fn is_out_of_flow(&self) -> bool {
         self.style.position.is_out_of_flow()
+    }
+
+    /// Whether the box floats.
+    pub(crate) fn is_float(&self) -> bool {
+        self.style.float != Float::None
     }
 }
 
@@ -205,6 +212,15 @@ impl<'a> Builder<'a> {
                             );
                             children.push(Child::Inline(InlineItem::OutOfFlow(Box::new(block))));
                         }
+                        _ if child_style.float != Float::None => {
+                            let block = self.block(
+                                child,
+                                Cow::Borrowed(child_style),
+                                None,
+                                TextDecorations::NONE,
+                            );
+                            children.push(Child::Inline(InlineItem::Float(Box::new(block))));
+                        }
                         Display::Block => {
                             children.push(Child::Block(Box::new(self.block(
                                 child,
@@ -269,7 +285,7 @@ impl<'a> Builder<'a> {
 
         let only_out_of_flow = children.iter().all(|c| match c {
             Child::Inline(item) => {
-                matches!(item, InlineItem::OutOfFlow(_))
+                matches!(item, InlineItem::OutOfFlow(_) | InlineItem::Float(_))
                     || is_collapsible_space(item, style.white_space)
             }
             Child::Block(_) => false,
@@ -314,11 +330,11 @@ impl<'a> Builder<'a> {
             // A run of only white space and out-of-flow boxes makes no
             // anonymous block: the boxes go between the blocks.
             if run.iter().all(|item| {
-                matches!(item, InlineItem::OutOfFlow(_))
+                matches!(item, InlineItem::OutOfFlow(_) | InlineItem::Float(_))
                     || is_collapsible_space(item, parent.white_space)
             }) {
                 for item in run.drain(..) {
-                    if let InlineItem::OutOfFlow(block) = item {
+                    if let InlineItem::OutOfFlow(block) | InlineItem::Float(block) = item {
                         blocks.push(*block);
                     }
                 }
@@ -366,6 +382,14 @@ impl<'a> Builder<'a> {
                         Display::None => {}
                         _ if child_style.position.is_out_of_flow() => {
                             children.push(InlineItem::OutOfFlow(Box::new(self.block(
+                                child,
+                                Cow::Borrowed(child_style),
+                                None,
+                                TextDecorations::NONE,
+                            ))));
+                        }
+                        _ if child_style.float != Float::None => {
+                            children.push(InlineItem::Float(Box::new(self.block(
                                 child,
                                 Cow::Borrowed(child_style),
                                 None,
@@ -439,6 +463,7 @@ impl<'a> Builder<'a> {
             if self.styles.get(ancestor).is_some_and(|s| {
                 matches!(s.display, Display::None | Display::InlineBlock)
                     || s.position.is_out_of_flow()
+                    || s.float != Float::None
             }) {
                 return true;
             }
@@ -601,7 +626,8 @@ fn is_collapsible_space(item: &InlineItem, white_space: WhiteSpace) -> bool {
         | InlineItem::Span { .. }
         | InlineItem::LineBreak(_)
         | InlineItem::OutOfFlow(_)
-        | InlineItem::Atomic(_) => false,
+        | InlineItem::Atomic(_)
+        | InlineItem::Float(_) => false,
     }
 }
 

@@ -7,6 +7,19 @@ noframes, param, rp, script, style, template, title {
   display: none;
 }
 
+/* Dialogs show only while open. */
+dialog:not([open]) { display: none; }
+dialog {
+  position: absolute;
+  left: 0;
+  right: 0;
+  margin: auto;
+  border: solid;
+  padding: 1em;
+  background-color: white;
+  color: black;
+}
+
 /* Blocks. */
 html, body, address, blockquote, center, dialog, div, figure, figcaption,
 footer, form, header, hr, legend, listing, main, p, plaintext, pre, search,
