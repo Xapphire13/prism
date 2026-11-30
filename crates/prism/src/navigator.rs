@@ -5,14 +5,15 @@
 //! directly, so every change's loads start and its cancelled loads stop.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use fernui::TaskHandle;
 use fernui::prelude::*;
-use prism_net::{Fetcher, NetError, Request};
+use prism_net::{Destination, Fetcher, NetError, Request};
 
 use crate::address::Typed;
 use crate::browser::{Browser, LoadId, LoadOutcome, LoadRequest, TabId};
-use crate::page::Page;
+use crate::page::{Page, PageImages};
 
 /// The browser's state and the loads it has in flight. It's `Copy`, so
 /// views and their closures each keep one.
@@ -132,7 +133,9 @@ impl Navigator {
             }
         });
 
+        let image_fetcher = fetcher.clone();
         let loader = fernui::spawn(async move {
+            let mut images = None;
             let outcome = match fetch.await {
                 Ok(response) if matches!(response.status, 204 | 205) => LoadOutcome::NoContent,
                 Ok(response) => {
@@ -145,6 +148,7 @@ impl Navigator {
                         Err(NetError::Cancelled) => return,
                         Err(err) => Page::load_failed(&url, &err),
                     };
+                    images = Some(page.images.clone());
                     LoadOutcome::Page {
                         url,
                         page: Box::new(page),
@@ -158,6 +162,9 @@ impl Navigator {
             };
             self.browser.update(|b| b.finish(id, outcome));
             self.forget(id);
+            if let Some(images) = images {
+                load_images(&image_fetcher, &images);
+            }
         });
 
         self.loads.update(|loads| {
@@ -178,5 +185,35 @@ impl Navigator {
                 p.remove(&id);
             });
         }
+    }
+}
+
+/// Starts loading each of a page's images, in parallel. Each is fetched,
+/// decoded off the UI thread, and added to `images`; the page redraws (and
+/// lays out again) as each arrives. An image that fails to load is left
+/// out, as if it had no source.
+fn load_images(fetcher: &Fetcher, images: &Arc<PageImages>) {
+    for url in images.urls().to_vec() {
+        let fetcher = fetcher.clone();
+        let weak = Arc::downgrade(images);
+        let task = fernui::spawn(async move {
+            let request = Request::new(url.clone()).destination(Destination::Image);
+            let Ok(response) = fetcher.fetch(request).await else {
+                return;
+            };
+            if !response.is_success() {
+                return;
+            }
+            let essence = response.content_type.map(|c| c.essence);
+            let body = response.body;
+            let decoded = fetcher
+                .run_blocking(move || prism_image::decode(&body, essence.as_deref()))
+                .await;
+            if let (Ok(Ok(image)), Some(images)) = (decoded, weak.upgrade()) {
+                images.insert(url, image);
+                fernui::reactive::request_redraw();
+            }
+        });
+        images.track(task);
     }
 }

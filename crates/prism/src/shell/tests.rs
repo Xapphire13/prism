@@ -1100,3 +1100,42 @@ fn the_scroll_indicator_shows_over_a_white_page_in_dark_mode() {
     let thumb = pixels_near(&strip, [0xb3, 0xb3, 0xb3]);
     assert!(thumb > 50, "{thumb} indicator pixels");
 }
+
+#[test]
+fn images_load_after_the_page_is_shown() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="red"/></svg>"#;
+    let addr = serve(move |path, stream| match path {
+        "/" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<title>Pictures</title><img src=a.svg><img src=/a.svg><img src=broken.svg>",
+        ),
+        "/a.svg" => respond(stream, "200 OK", "Content-Type: image/svg+xml\r\n", svg),
+        "/broken.svg" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: image/svg+xml\r\n",
+            "<svg nope",
+        ),
+        _ => respond(stream, "404 Not Found", "", ""),
+    });
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    go(&mut window, &format!("http://{addr}/"));
+    settle(&mut window);
+    let page = navigator.browser.with(|b| b.selected_tab().page().clone());
+    let images = &page.images;
+    // The same image is fetched once.
+    assert_eq!(images.urls().len(), 2);
+    let image = images
+        .get(&Url::parse(&format!("http://{addr}/a.svg")).unwrap())
+        .expect("the image loaded");
+    assert_eq!((image.natural_width, image.natural_height), (30.0, 20.0));
+    // A broken image is left out.
+    assert!(
+        images
+            .get(&Url::parse(&format!("http://{addr}/broken.svg")).unwrap())
+            .is_none()
+    );
+}

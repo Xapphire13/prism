@@ -10,6 +10,7 @@ publish.workspace = true
 prism-layout.workspace = true
 fernui-core.workspace = true
 prism-css.workspace = true
+prism-image.workspace = true
+prism-dom.workspace = true
 
 [dev-dependencies]
-prism-dom.workspace = true

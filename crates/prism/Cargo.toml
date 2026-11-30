@@ -13,6 +13,7 @@ fernui.workspace = true
 lucide.workspace = true
 prism-css.workspace = true
 prism-net.workspace = true
+prism-image.workspace = true
 prism-layout.workspace = true
 
 [dev-dependencies]

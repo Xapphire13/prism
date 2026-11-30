@@ -24,9 +24,22 @@ pub use parley::Layout;
 
 use parley::{FontContext, LayoutContext};
 use prism_css::{Color, Styles};
-use prism_dom::Document;
+use prism_dom::{Document, Url};
 
 use crate::block::BlockLayout;
+
+/// What layout needs to know about a page's images: their natural sizes
+/// in CSS px, for those that have loaded.
+pub trait Images {
+    fn natural_size(&self, url: &Url) -> Option<(f32, f32)>;
+}
+
+/// No images: every image lays out as if it hasn't loaded.
+impl Images for () {
+    fn natural_size(&self, _url: &Url) -> Option<(f32, f32)> {
+        None
+    }
+}
 
 /// Lays out pages. It keeps Parley's scratch space between layouts, so
 /// reuse one rather than making one per page.
@@ -52,6 +65,20 @@ impl LayoutEngine {
         width: f32,
         viewport_height: f32,
     ) -> PageLayout {
+        self.layout_with_images(font_cx, document, styles, width, viewport_height, &())
+    }
+
+    /// Like [`layout`](Self::layout), sizing images by the natural sizes
+    /// `images` gives.
+    pub fn layout_with_images(
+        &mut self,
+        font_cx: &mut FontContext,
+        document: &Document,
+        styles: &Styles,
+        width: f32,
+        viewport_height: f32,
+        images: &dyn Images,
+    ) -> PageLayout {
         let Some(root) = box_tree::build(document, styles) else {
             return PageLayout {
                 width,
@@ -61,6 +88,7 @@ impl LayoutEngine {
         let mut block_layout = BlockLayout {
             layout_cx: &mut self.layout_cx,
             font_cx,
+            images,
         };
         let laid = block_layout.layout(&root, width, None);
         // The root's margins don't collapse with anything outside it.

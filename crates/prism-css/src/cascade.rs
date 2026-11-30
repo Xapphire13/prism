@@ -230,6 +230,7 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
                     ancestors.pop();
                 }
                 let inline = element.attr("style").map(parse_declarations);
+                let hints = presentational_hints(element);
                 index.candidates(
                     element.id(),
                     element.classes(),
@@ -240,7 +241,13 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
                     let (origin, rule) = rules[number as usize];
                     (origin, rule, &*hashes[number as usize])
                 });
-                let cascaded = cascade(&mut matcher, candidates, id, inline.as_ref());
+                let cascaded = cascade(
+                    &mut matcher,
+                    candidates,
+                    id,
+                    hints.as_ref(),
+                    inline.as_ref(),
+                );
                 let parent = parent_index.map_or(ComputedStyle::initial(), |i| &styles.styles[i]);
                 let is_root = node.parent() == Some(NodeId::DOCUMENT);
                 let style = compute(&cascaded, parent, root_font_size, is_root);
@@ -263,6 +270,49 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
     styles.tested = matcher.into_state_tested();
     styles.media_queries = media_queries;
     styles
+}
+
+/// The CSS that an element's presentational attributes stand for, such as
+/// an image's `width` and `height` attributes.
+fn presentational_hints(element: &prism_dom::Element) -> Option<DeclarationBlock> {
+    const SIZED: [&str; 7] = ["img", "video", "canvas", "iframe", "embed", "object", "svg"];
+    if !SIZED.iter().any(|name| element.is_html(name)) {
+        return None;
+    }
+    let mut css = String::new();
+    for attribute in ["width", "height"] {
+        if let Some(value) = element.attr(attribute).and_then(dimension_value) {
+            css.push_str(&format!("{attribute}: {value};"));
+        }
+    }
+    (!css.is_empty()).then(|| parse_declarations(&css))
+}
+
+/// An attribute's dimension value as CSS, by HTML's rules for parsing
+/// dimension values: leading digits, maybe a fraction, and `%` for a
+/// percentage; anything after is ignored, and zero or no digits is no
+/// value.
+fn dimension_value(value: &str) -> Option<String> {
+    let value = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let mut end = digits;
+    let rest = &value[digits..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let more = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if more > 0 {
+            end += 1 + more;
+        }
+    }
+    let number: f32 = value[..end].parse().ok()?;
+    let unit = if value[end..].starts_with('%') {
+        "%"
+    } else {
+        "px"
+    };
+    Some(format!("{number}{unit}"))
 }
 
 /// Whether `id` is a `<style>` element holding CSS.
@@ -292,11 +342,15 @@ fn cascade<'a>(
     matcher: &mut Matcher,
     rules: impl Iterator<Item = (Origin, &'a StyleRule, &'a [AncestorHashes])>,
     id: NodeId,
+    hints: Option<&'a DeclarationBlock>,
     inline: Option<&'a DeclarationBlock>,
 ) -> Cascaded<'a> {
     // Each matching block with its origin and specificity, then the `style`
     // attribute's.
     let mut matched: Vec<(Origin, u32, &DeclarationBlock)> = Vec::new();
+    // Presentational hints come before every author rule, with no
+    // specificity, so any author rule beats them.
+    matched.extend(hints.map(|hints| (Origin::Author, 0, hints)));
     for (origin, rule, hashes) in rules {
         if let Some(specificity) = matcher.matches(&rule.selectors, hashes, id) {
             matched.push((origin, specificity, &rule.declarations));

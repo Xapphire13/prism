@@ -83,6 +83,7 @@ pub(crate) struct LaidOut<'b, 'a> {
 pub(crate) struct BlockLayout<'a> {
     pub layout_cx: &'a mut LayoutContext<TextBrush>,
     pub font_cx: &'a mut FontContext,
+    pub images: &'a dyn crate::Images,
 }
 
 impl BlockLayout<'_> {
@@ -97,8 +98,52 @@ impl BlockLayout<'_> {
         let style = &*block.style;
         let padding = resolve_edges(style, cb_width);
         let border = border_widths(style);
-        let (margin_left, content_width) = horizontal(style, cb_width, padding, border);
-        self.layout_sized(block, content_width, margin_left, cb_width, cb_height, None)
+        let replaced = self.replaced_size(block, cb_width, cb_height);
+        let (margin_left, content_width) =
+            horizontal(style, cb_width, padding, border, replaced.map(|(w, _)| w));
+        let height = replaced.map(|(_, h)| h);
+        self.layout_sized(
+            block,
+            content_width,
+            margin_left,
+            cb_width,
+            cb_height,
+            height,
+        )
+    }
+
+    /// The content size of a replaced element, from its own size where its
+    /// `width` or `height` is `auto`: its image's natural size, scaled to
+    /// keep its aspect ratio when the other is set. An image that hasn't
+    /// loaded has no size. `None` for other boxes.
+    fn replaced_size(
+        &self,
+        block: &BlockBox,
+        cb_width: f32,
+        cb_height: Option<f32>,
+    ) -> Option<(f32, f32)> {
+        let Contents::Replaced(replaced) = &block.contents else {
+            return None;
+        };
+        let style = &*block.style;
+        let sizing = Sizing::new(style, resolve_edges(style, cb_width), border_widths(style));
+        let natural = replaced
+            .image
+            .as_ref()
+            .and_then(|url| self.images.natural_size(url));
+        let ratio = natural
+            .filter(|&(w, h)| w > 0.0 && h > 0.0)
+            .map(|(w, h)| w / h);
+        let (width, height) = match (sizing.width(cb_width), sizing.height(cb_height)) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, ratio.map_or(natural.map_or(0.0, |n| n.1), |r| w / r)),
+            (None, Some(h)) => (ratio.map_or(natural.map_or(0.0, |n| n.0), |r| h * r), h),
+            (None, None) => natural.unwrap_or((0.0, 0.0)),
+        };
+        Some((
+            sizing.clamp_width(width, cb_width),
+            sizing.clamp_height(height, cb_height),
+        ))
     }
 
     /// Lays out `block` with a content box `content_width` wide, in a
@@ -192,6 +237,11 @@ impl BlockLayout<'_> {
                     empty = false;
                 }
                 children.extend(placed);
+            }
+            Contents::Replaced(_) => {
+                // Sized by `height`, which replaced elements always get.
+                content_height = 0.0;
+                empty = false;
             }
             Contents::Blocks(blocks) => {
                 let mut cursor = 0.0;
@@ -293,6 +343,10 @@ impl BlockLayout<'_> {
             opacity: style.opacity,
             visible: style.visibility.is_visible(),
             clip: style.clips_overflow().then_some(padding_rect),
+            image: match &block.contents {
+                Contents::Replaced(replaced) => replaced.image.clone().map(Box::new),
+                _ => None,
+            },
         };
         if let Some(marker) = &block.marker {
             let marker = self.marker(marker, style, &fragment);
@@ -355,9 +409,12 @@ impl BlockLayout<'_> {
 
         // Across.
         let sizing = Sizing::new(style, padding, border);
-        let width = sizing
-            .width(cb.width)
-            .map(|w| sizing.clamp_width(w, cb.width));
+        let replaced = self.replaced_size(block, cb.width, Some(cb.height));
+        let width = replaced.map(|(w, _)| w).or_else(|| {
+            sizing
+                .width(cb.width)
+                .map(|w| sizing.clamp_width(w, cb.width))
+        });
         let width_set = width.is_some() && !style.inset.left.is_auto();
         let (ml, mr) = (margin_left.unwrap_or(0.0), margin_right.unwrap_or(0.0));
         let (left, width) = match width {
@@ -415,6 +472,7 @@ impl BlockLayout<'_> {
             }
             _ => None,
         };
+        let stretch = replaced.map(|(_, h)| h).or(stretch);
         let mut laid = self.layout_sized(block, width, 0.0, cb.width, Some(cb.height), stretch);
         let height = laid.fragment.border_rect.height;
         let top = match (top, bottom) {
@@ -437,6 +495,10 @@ impl BlockLayout<'_> {
                 let mut sizes = Vec::new();
                 self.atomic_contributions(items, &mut sizes);
                 inline_content_widths(self.layout_cx, self.font_cx, &block.style, items, &sizes)
+            }
+            Contents::Replaced(_) => {
+                let width = self.replaced_size(block, 0.0, None).map_or(0.0, |(w, _)| w);
+                (width, width)
             }
             Contents::Blocks(blocks) => {
                 let (mut min, mut max) = (0.0f32, 0.0f32);
@@ -470,7 +532,8 @@ impl BlockLayout<'_> {
                     let border = border_widths(style);
                     let chrome = padding.left + padding.right + border.left + border.right;
                     let sizing = Sizing::new(style, padding, border);
-                    let width = match sizing.width(cb_width) {
+                    let replaced = self.replaced_size(block, cb_width, None);
+                    let width = match replaced.map(|(w, _)| w).or_else(|| sizing.width(cb_width)) {
                         Some(width) => width,
                         None => {
                             let (min, max) = self.intrinsic_widths(block);
@@ -478,7 +541,8 @@ impl BlockLayout<'_> {
                         }
                     };
                     let width = sizing.clamp_width(width, cb_width);
-                    let mut laid = self.layout_sized(block, width, ml, cb_width, None, None);
+                    let height = replaced.map(|(_, h)| h);
+                    let mut laid = self.layout_sized(block, width, ml, cb_width, None, height);
                     let fragment = &laid.fragment;
                     // A box that clips its content has its baseline at its
                     // bottom margin edge, as does one with no lines.
@@ -705,11 +769,14 @@ fn resolve_edges(style: &ComputedStyle, cb_width: f32) -> Edges<f32> {
 
 /// The left margin and content width, from CSS 2.2 § 10.3.3: auto margins
 /// share the space a set width leaves, centring the box.
+///
+/// `width` is a replaced element's used width, which stands in for `width`.
 fn horizontal(
     style: &ComputedStyle,
     cb_width: f32,
     padding: Edges<f32>,
     border: Edges<f32>,
+    width: Option<f32>,
 ) -> (f32, f32) {
     let sizing = Sizing::new(style, padding, border);
     let left = style.margin.left.resolve(cb_width);
@@ -717,7 +784,7 @@ fn horizontal(
     let chrome = sizing.chrome_x;
     // An auto width fills the line; the limits can turn it into a set one,
     // which auto margins then centre.
-    let width = match sizing.width(cb_width) {
+    let width = match width.or_else(|| sizing.width(cb_width)) {
         Some(width) => Some(sizing.clamp_width(width, cb_width)),
         None => {
             let fill = (cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0) - chrome).max(0.0);

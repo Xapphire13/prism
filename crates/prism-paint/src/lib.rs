@@ -9,11 +9,14 @@ use fernui_core::vello::kurbo::{Affine, BezPath, Cap, Circle, Line, Point, Strok
 use fernui_core::vello::peniko::{self, Fill};
 use fernui_core::vello::{self, Scene};
 use prism_css::{BorderSide, BorderStyle, Color, Edges, TextDecorationStyle};
+use prism_dom::Url;
+use prism_image::Image;
 use prism_layout::parley::{FontData, GlyphRun as ParleyGlyphRun, PositionedLayoutItem};
 use prism_layout::{
     BoxFragment, Decoration, Layout, MarkerFragment, MarkerKind, PageLayout, PaintStep, Rect,
     TextBrush, TextFragment,
 };
+use std::collections::HashMap;
 
 /// What to draw for a page, in paint order.
 #[derive(Debug, Default)]
@@ -56,6 +59,11 @@ pub enum DisplayItem {
     /// with this opacity.
     PushOpacity(f32),
     Pop,
+    /// An image drawn across `rect`.
+    Image {
+        rect: Rect,
+        image: peniko::ImageBrush,
+    },
     /// A circle in `rect`, filled, or outlined `stroke` px wide.
     Ellipse {
         rect: Rect,
@@ -85,7 +93,9 @@ impl DisplayItem {
     /// A rectangle everything the item draws falls within, on the page.
     pub fn bounds(&self) -> Rect {
         match self {
-            Self::FillRect { rect, .. } | Self::Border { rect, .. } => *rect,
+            Self::FillRect { rect, .. } | Self::Border { rect, .. } | Self::Image { rect, .. } => {
+                *rect
+            }
             Self::Glyphs(run) => run.bounds,
             // A double line's second line and a wavy line's swing reach
             // past the rect by a few thicknesses at most.
@@ -113,15 +123,44 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 }
 
 impl DisplayList {
-    /// The display list for `layout`.
+    /// The display list for `layout`, without images.
     pub fn build(layout: &PageLayout) -> Self {
+        Self::build_with_images(layout, &|_| None)
+    }
+
+    /// The display list for `layout`, drawing the images `images` has
+    /// decoded. Images it doesn't have are left out.
+    pub fn build_with_images(layout: &PageLayout, images: &dyn Fn(&Url) -> Option<Image>) -> Self {
         let mut list = Self {
             items: Vec::new(),
             canvas_background: layout.canvas_background,
         };
+        // Each image becomes one brush, so frames reuse its texture.
+        let mut brushes: HashMap<Url, Option<(Image, peniko::ImageBrush)>> = HashMap::new();
         for step in layout.paint_order() {
             match step {
-                PaintStep::Box { fragment, .. } => list.push_box(fragment),
+                PaintStep::Box { fragment, .. } => {
+                    list.push_box(fragment);
+                    if let Some(url) = &fragment.image
+                        && fragment.content_rect.width > 0.0
+                        && fragment.content_rect.height > 0.0
+                    {
+                        let entry = brushes.entry((**url).clone()).or_insert_with(|| {
+                            images(url).map(|image| {
+                                let brush = image_brush(&image);
+                                (image, brush)
+                            })
+                        });
+                        if let Some((image, brush)) = entry {
+                            let r = fragment.content_rect;
+                            let (x, y, width, height) = image.fit(r.x, r.y, r.width, r.height);
+                            list.items.push(DisplayItem::Image {
+                                rect: Rect::new(x, y, width, height),
+                                image: brush.clone(),
+                            });
+                        }
+                    }
+                }
                 PaintStep::Text { fragment, .. } => list.push_text(fragment),
                 PaintStep::Marker(marker) => list.push_marker(marker),
                 PaintStep::PushClip(rect) => list.items.push(DisplayItem::PushClip(rect)),
@@ -353,6 +392,14 @@ impl DisplayList {
                         .normalized_coords(&run.coords)
                         .draw(Fill::NonZero, run.glyphs.iter().copied());
                 }
+                DisplayItem::Image { rect, image } => {
+                    let scale_x = f64::from(rect.width) / f64::from(image.image.width);
+                    let scale_y = f64::from(rect.height) / f64::from(image.image.height);
+                    let placed = transform
+                        * Affine::translate((f64::from(rect.x), f64::from(rect.y)))
+                        * Affine::scale_non_uniform(scale_x, scale_y);
+                    scene.draw_image(image, placed);
+                }
                 DisplayItem::PushClip(rect) => {
                     scene.push_clip_layer(Fill::NonZero, transform, &kurbo_rect(*rect));
                 }
@@ -400,6 +447,18 @@ impl DisplayList {
             }
         }
     }
+}
+
+/// A brush drawing `image`, sharing its pixels.
+fn image_brush(image: &Image) -> peniko::ImageBrush {
+    let data: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync> = image.pixels.clone();
+    peniko::ImageBrush::new(peniko::ImageData {
+        data: peniko::Blob::new(data),
+        format: peniko::ImageFormat::Rgba8,
+        alpha_type: peniko::ImageAlphaType::AlphaPremultiplied,
+        width: image.width,
+        height: image.height,
+    })
 }
 
 /// Where a glyph run's solid decoration lines go, on the page.

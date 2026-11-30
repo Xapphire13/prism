@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use prism_css::{ComputedStyle, Display, ListStyleType, Styles, WhiteSpace};
-use prism_dom::{Document, NodeData, NodeId};
+use prism_dom::{Document, Element, NodeData, NodeId, Url};
 
 use crate::fragment::TextDecorations;
 
@@ -25,6 +25,17 @@ pub(crate) enum Contents<'a> {
     Blocks(Vec<BlockBox<'a>>),
     /// An inline formatting context.
     Inline(Vec<InlineItem<'a>>),
+    /// A replaced element, such as an image: content from outside the
+    /// document, sized by its own natural size.
+    Replaced(Replaced),
+}
+
+/// What a replaced element shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Replaced {
+    /// The image, resolved against the document's base URL, or `None` if
+    /// there's none to show.
+    pub image: Option<Url>,
 }
 
 pub(crate) enum InlineItem<'a> {
@@ -95,6 +106,15 @@ impl<'a> Builder<'a> {
         outer: TextDecorations,
     ) -> BlockBox<'a> {
         let decorations = outer.with(&style);
+        if let Some(replaced) = self.replaced(node) {
+            return BlockBox {
+                node: Some(node),
+                style,
+                contents: Contents::Replaced(replaced),
+                marker,
+                decorations,
+            };
+        }
         let mut children = Vec::new();
         let mut ordinal = list_start(self.document, node);
         for child in self.document.children(node) {
@@ -142,6 +162,14 @@ impl<'a> Builder<'a> {
                                 None,
                                 // Decorations don't propagate into
                                 // inline-blocks.
+                                TextDecorations::NONE,
+                            )))));
+                        }
+                        Display::Inline if is_replaced(element) => {
+                            children.push(Child::Inline(InlineItem::Atomic(Box::new(self.block(
+                                child,
+                                Cow::Borrowed(child_style),
+                                None,
                                 TextDecorations::NONE,
                             )))));
                         }
@@ -280,6 +308,14 @@ impl<'a> Builder<'a> {
                                 TextDecorations::NONE,
                             ))));
                         }
+                        _ if is_replaced(element) => {
+                            children.push(InlineItem::Atomic(Box::new(self.block(
+                                child,
+                                Cow::Borrowed(child_style),
+                                None,
+                                TextDecorations::NONE,
+                            ))));
+                        }
                         _ if element.is_html("br") => {
                             children.push(InlineItem::LineBreak(child_style))
                         }
@@ -295,6 +331,17 @@ impl<'a> Builder<'a> {
             decorations,
             children,
         }
+    }
+
+    /// What `node` shows if it's a replaced element.
+    fn replaced(&self, node: NodeId) -> Option<Replaced> {
+        let element = self.document.node(node).as_element()?;
+        is_replaced(element).then(|| Replaced {
+            image: element
+                .attr("src")
+                .filter(|src| !src.trim().is_empty())
+                .and_then(|src| self.document.resolve(src.trim())),
+        })
     }
 
     fn has_block_descendant(&self, node: NodeId) -> bool {
@@ -327,6 +374,11 @@ impl<'a> Builder<'a> {
         }
         false
     }
+}
+
+/// Whether `element` is a replaced element Prism lays out as one.
+fn is_replaced(element: &Element) -> bool {
+    element.is_html("img")
 }
 
 /// Whether `item` would collapse away entirely.

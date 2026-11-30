@@ -1,8 +1,12 @@
 //! Building what a tab shows: a parsed, styled document, from a fetched
 //! response, the shell's own pages, or an explanation of what went wrong.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use prism_css::{Styles, compute_styles};
 use prism_dom::{Document, Encoding, NodeId, Url, decode_html};
+use prism_image::Image;
 use prism_net::{ContentType, Response};
 
 use crate::address::WELCOME;
@@ -15,6 +19,8 @@ pub struct Page {
     pub title: Option<String>,
     pub document: Document,
     pub styles: Styles,
+    /// The images the page uses, which load after it's shown.
+    pub images: Arc<PageImages>,
     /// Whether loading failed, or what loaded can't be shown, so the
     /// document explains why.
     pub failed: bool,
@@ -37,6 +43,7 @@ impl Page {
         let styles = compute_styles(&document);
         Self {
             title: title(&document),
+            images: Arc::new(PageImages::new(image_urls(&document))),
             document,
             styles,
             failed: false,
@@ -125,6 +132,106 @@ fn error_html(message: &str) -> String {
          h1 {{ font-size: 22px; color: #222; margin: 0 0 12px }}</style>\
          <h1>This page couldn't be loaded</h1><p>{message}</p>"
     )
+}
+
+/// The images a page uses, which load in the background once it's shown.
+/// Layout and painting use those that have loaded, and the page is laid
+/// out again as each arrives.
+pub struct PageImages {
+    /// The images to load, in document order.
+    urls: Vec<Url>,
+    state: Mutex<ImageState>,
+}
+
+#[derive(Default)]
+struct ImageState {
+    loaded: HashMap<Url, Image>,
+    /// Bumped whenever an image arrives.
+    revision: u64,
+    /// The tasks loading images, stopped if the page goes away first.
+    tasks: Vec<fernui::TaskHandle>,
+}
+
+impl PageImages {
+    pub fn new(urls: Vec<Url>) -> Self {
+        Self {
+            urls,
+            state: Mutex::default(),
+        }
+    }
+
+    /// The images to load.
+    pub fn urls(&self) -> &[Url] {
+        &self.urls
+    }
+
+    /// The decoded image at `url`, if it has loaded.
+    pub fn get(&self, url: &Url) -> Option<Image> {
+        self.lock().loaded.get(url).cloned()
+    }
+
+    /// Adds a loaded image.
+    pub fn insert(&self, url: Url, image: Image) {
+        let mut state = self.lock();
+        state.loaded.insert(url, image);
+        state.revision += 1;
+    }
+
+    /// Changes whenever an image arrives, so a page laid out at another
+    /// revision may need laying out again.
+    pub fn revision(&self) -> u64 {
+        self.lock().revision
+    }
+
+    /// Keeps `task`, which loads an image, to stop it if the page goes
+    /// away.
+    pub fn track(&self, task: fernui::TaskHandle) {
+        self.lock().tasks.push(task);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ImageState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl prism_layout::Images for PageImages {
+    fn natural_size(&self, url: &Url) -> Option<(f32, f32)> {
+        self.lock()
+            .loaded
+            .get(url)
+            .map(|image| (image.natural_width, image.natural_height))
+    }
+}
+
+impl Drop for PageImages {
+    fn drop(&mut self) {
+        for task in self.lock().tasks.drain(..) {
+            task.abort();
+        }
+    }
+}
+
+/// The images `document` uses: its `<img>` sources, resolved, once each.
+fn image_urls(document: &Document) -> Vec<Url> {
+    let mut urls: Vec<Url> = Vec::new();
+    for id in document.descendants(NodeId::DOCUMENT) {
+        let Some(element) = document.node(id).as_element() else {
+            continue;
+        };
+        if element.is_html("img")
+            && let Some(url) = element
+                .attr("src")
+                .map(str::trim)
+                .filter(|src| !src.is_empty())
+                .and_then(|src| document.resolve(src))
+            && !urls.contains(&url)
+        {
+            urls.push(url);
+        }
+    }
+    urls
 }
 
 /// The page's `<title>`, trimmed.

@@ -960,3 +960,90 @@ fn limits_apply_to_shrink_to_fit_boxes() {
     assert_eq!(rect(laid.get("ib")).2, 60.0);
     assert_eq!(rect(laid.get("abs")).2, 90.0);
 }
+
+// Images.
+
+/// Images whose natural sizes are known, by file name.
+struct Sizes(&'static [(&'static str, (f32, f32))]);
+
+impl Images for Sizes {
+    fn natural_size(&self, url: &prism_dom::Url) -> Option<(f32, f32)> {
+        let name = url.path_segments()?.next_back()?;
+        self.0
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, size)| *size)
+    }
+}
+
+fn laid_with_images(html: &str, width: f32, images: &dyn Images) -> Laid {
+    let mut document = Document::parse_html(html);
+    document.url = prism_dom::Url::parse("https://example.com/page").ok();
+    let styles = compute_styles(&document);
+    let layout = FONTS.with_borrow_mut(|fonts| {
+        LayoutEngine::new().layout_with_images(fonts, &document, &styles, width, 600.0, images)
+    });
+    Laid { document, layout }
+}
+
+#[test]
+fn images_take_their_natural_size_and_keep_their_ratio() {
+    let sizes = Sizes(&[("globe.png", (200.0, 100.0))]);
+    let laid = laid_with_images(
+        &page(
+            "img { vertical-align: top }",
+            "<p><img id=a src=globe.png><img id=b src=globe.png width=50>\
+             <img id=c src=globe.png style='height: 20px'><img id=d src=globe.png width=10 height=30>\
+             <img id=e src=missing.png><img id=f src=missing.png width=40 height=20>\
+             <img id=g src=globe.png style='max-width: 100px'></p>",
+        ),
+        1000.0,
+        &sizes,
+    );
+    let size = |id| {
+        let r = laid.get(id).border_rect;
+        (r.width, r.height)
+    };
+    assert_eq!(size("a"), (200.0, 100.0));
+    assert_eq!(size("b"), (50.0, 25.0));
+    assert_eq!(size("c"), (40.0, 20.0));
+    assert_eq!(size("d"), (10.0, 30.0));
+    assert_eq!(size("e"), (0.0, 0.0));
+    assert_eq!(size("f"), (40.0, 20.0));
+    assert_eq!(size("g").0, 100.0);
+    let url = laid.get("a").image.as_ref().map(|u| u.as_str().to_owned());
+    assert_eq!(url.as_deref(), Some("https://example.com/globe.png"));
+}
+
+#[test]
+fn images_sit_on_the_baseline_and_can_be_blocks() {
+    let sizes = Sizes(&[("i.png", (30.0, 40.0))]);
+    let laid = laid_with_images(
+        &page(
+            "p { margin: 0; font-size: 16px } #block { display: block; margin: 0 auto }",
+            "<p id=p>x<img id=inline src=i.png></p><img id=block src=i.png>",
+        ),
+        200.0,
+        &sizes,
+    );
+    let inline = laid.get("inline").border_rect;
+    let baseline = laid.get("p").first_baseline().unwrap();
+    assert!(approx(inline.bottom(), baseline), "{inline:?} {baseline}");
+    // A block image keeps its natural width, so auto margins centre it.
+    let block = laid.get("block").border_rect;
+    assert_eq!((block.x, block.width, block.height), (85.0, 30.0, 40.0));
+}
+
+#[test]
+fn absolutely_positioned_images_use_their_natural_size() {
+    let sizes = Sizes(&[("i.png", (30.0, 40.0))]);
+    let laid = laid_with_images(
+        &page(
+            "#a { position: absolute; top: 5px; left: 7px }",
+            "<img id=a src=i.png>",
+        ),
+        200.0,
+        &sizes,
+    );
+    assert_eq!(rect(laid.get("a")), (7.0, 5.0, 30.0, 40.0));
+}

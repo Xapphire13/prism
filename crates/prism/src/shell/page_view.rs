@@ -160,6 +160,8 @@ struct Rendered {
     state: ElementState,
     /// The media the styles are for, likewise.
     media: Media,
+    /// The revision of the page's images it was laid out with.
+    images: u64,
     /// The page restyled for `state`, or `None` to use its own styles.
     restyled: Option<Styles>,
     layout: PageLayout,
@@ -429,8 +431,12 @@ impl Widget for PageCanvasWidget {
             color_scheme: self.shown_on.color_scheme,
             resolution: self.shown_on.resolution,
         };
+        let images = page.images.revision();
         let stale = self.rendered.as_ref().is_none_or(|r| {
-            !Rc::ptr_eq(&r.page, &page) || r.width != width || !r.holds_for(state, &media)
+            !Rc::ptr_eq(&r.page, &page)
+                || r.width != width
+                || r.images != images
+                || !r.holds_for(state, &media)
         });
         if let Some(rendered) = &mut self.rendered
             && !stale
@@ -449,16 +455,22 @@ impl Widget for PageCanvasWidget {
                     && page.styles.hold_for_media(&media);
             let restyled = (!unchanged).then(|| compute_styles_for(&page.document, &media, state));
             let styles = restyled.as_ref().unwrap_or(&page.styles);
-            let layout =
-                self.engine
-                    .layout(&mut cx.font_cx, &page.document, styles, width, media.height);
+            let layout = self.engine.layout_with_images(
+                &mut cx.font_cx,
+                &page.document,
+                styles,
+                width,
+                media.height,
+                &*page.images,
+            );
             self.rendered = Some(Rendered {
                 width,
                 height: layout.height,
-                list: DisplayList::build(&layout),
+                list: DisplayList::build_with_images(&layout, &|url| page.images.get(url)),
                 layout,
                 state,
                 media,
+                images,
                 restyled,
                 page,
             });
@@ -733,12 +745,13 @@ pub fn page_snapshot(page: Rc<Page>, width: f64, appearance: Appearance) -> fern
     };
     let styles = compute_styles_for(&page.document, &media, ElementState::default());
     let height = LayoutEngine::new()
-        .layout(
+        .layout_with_images(
             &mut fernui::parley::FontContext::new(),
             &page.document,
             &styles,
             width as f32,
             media.height,
+            &*page.images,
         )
         .height;
     let mut snapshot = fernui::Snapshot::new(
@@ -780,6 +793,16 @@ mod tests {
         let url = prism_net::Url::from_file_path(&path).unwrap();
         let page = Rc::new(Page::from_html(&html, Some(url)));
         assert!(!page.failed, "{name} didn't load");
+        // Load the page's images from disk, as the navigator would.
+        for url in page.images.urls().to_vec() {
+            if let Ok(bytes) = url
+                .to_file_path()
+                .and_then(|p| std::fs::read(p).map_err(drop))
+                && let Ok(image) = prism_image::decode(&bytes, None)
+            {
+                page.images.insert(url, image);
+            }
+        }
         let mut snapshot = page_snapshot(page, WIDTH, appearance);
         let png = snapshot.render_png().expect("render failed");
         let dir = repo().join("target/snapshots/pages");
@@ -861,6 +884,17 @@ mod tests {
     #[test]
     fn sizing_page_is_all_green() {
         assert_bars_green("sizing", 9);
+    }
+
+    #[test]
+    fn images_page_draws_its_images() {
+        const BADGE: [u8; 3] = [0x6a, 0x1b, 0x9a];
+        const CHECKER: [u8; 3] = [0x2e, 0x7d, 0x32];
+        let (pixels, ..) = render("images");
+        // Four badges, one of them squashed, and a 64px checker half green.
+        assert!(count(&pixels, BADGE) > 4_000, "{}", count(&pixels, BADGE));
+        // Scaling up smooths the checker, leaving few pixels exactly green.
+        assert!(count(&pixels, CHECKER) > 100, "{}", count(&pixels, CHECKER));
     }
 
     #[test]

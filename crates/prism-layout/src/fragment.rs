@@ -194,6 +194,8 @@ pub struct BoxFragment {
     /// The rectangle the box clips its content to (its padding box) if its
     /// overflow is clipped.
     pub clip: Option<Rect>,
+    /// For an image: the image drawn across its content box.
+    pub image: Option<Box<prism_dom::Url>>,
 }
 
 impl BoxFragment {

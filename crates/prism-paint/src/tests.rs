@@ -30,6 +30,7 @@ fn boxes_paint_backgrounds_then_borders_then_text() {
             DisplayItem::Ellipse { .. } => "ellipse",
             DisplayItem::TextDecoration { .. } => "decoration",
             DisplayItem::PushClip(_) | DisplayItem::PushOpacity(_) | DisplayItem::Pop => "layer",
+            DisplayItem::Image { .. } => "image",
         })
         .collect();
     assert_eq!(kinds, ["fill", "border", "glyphs", "ellipse", "glyphs"]);

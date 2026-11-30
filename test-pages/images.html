@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Images</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .framed { border: 2px solid #1565c0; padding: 4px; background: #e3f2fd; }
+  .block { display: block; margin: 8px auto; }
+  .logo-stage { position: relative; height: 120px; background: #fff8e1; }
+  .logo-stage img { position: absolute; top: 10px; left: 50%; margin-left: -60px; }
+  .pixelated { width: 64px; height: 64px; }
+</style>
+</head>
+<body>
+<h1>Images</h1>
+<p class="intro">PNG and SVG images, sized by their natural size, their attributes and CSS.</p>
+
+<section>
+  <h2>Natural size, in a line</h2>
+  <p>A 120×100 PNG planet <img src="images/planet.png" alt=""> sits on the baseline of this text, and an
+  80×40 SVG badge <img src="images/badge.svg" alt=""> does too.</p>
+</section>
+
+<section>
+  <h2>Scaled</h2>
+  <p>Width only, the height follows: <img src="images/planet.png" width="60" alt="">
+  Height only: <img src="images/badge.svg" style="height: 20px" alt="">
+  Both, stretched: <img src="images/badge.svg" width="120" height="20" alt="">
+  A 4×4 checker drawn at 64×64: <img class="pixelated" src="images/checker.png" alt=""></p>
+  <p>With padding and a border: <img class="framed" src="images/badge.svg" alt=""></p>
+</section>
+
+<section>
+  <h2>As blocks and positioned</h2>
+  <img class="block framed" src="images/planet.png" alt="">
+  <p style="text-align: center">A block image with auto margins is centred above.</p>
+  <div class="logo-stage"><img src="images/planet.png" alt=""></div>
+  <p>A missing image takes no space: [<img src="images/missing.png" alt="">], unless sized:
+  [<img src="images/missing.png" width="40" height="20" alt="" style="background: #ffcdd2">].</p>
+</section>
+</body>
+</html>

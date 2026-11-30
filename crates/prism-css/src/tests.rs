@@ -1313,3 +1313,28 @@ fn parses_box_sizing_and_limits() {
     assert_eq!(style.max_width, LengthPercentageAuto::Auto);
     assert_eq!(style.min_height, LengthPercentageAuto::Auto);
 }
+
+#[test]
+fn image_size_attributes_are_presentational_hints() {
+    let html = "<!DOCTYPE html><style>.w { width: 7px } * { height: 3px }</style><body>\
+                <img id=a width=200 height='183.5px'><img id=b width='50%' height=0 class=w>\
+                <img id=c width=x height=' 12abc'><p id=d width=99>p</p>\
+                <img id=e width=20 style='width: 9px'>";
+    let get = |id| style_of(html, id);
+    assert_eq!(get("a").width, px(200.0));
+    // The universal rule beats the hint: author rules always win.
+    assert_eq!(get("a").height, px(3.0));
+    assert_eq!(get("b").width, px(7.0));
+    assert_eq!(get("c").width, LengthPercentageAuto::Auto);
+    assert_eq!(get("c").height, px(3.0));
+    assert_eq!(get("d").width, LengthPercentageAuto::Auto);
+    assert_eq!(get("e").width, px(9.0));
+    let html =
+        "<img id=a width=200 height='183.5px'><img id=b width='50%'><img id=c height=' 12abc'>";
+    assert_eq!(style_of(html, "a").height, px(183.5));
+    assert_eq!(
+        style_of(html, "b").width,
+        LengthPercentageAuto::Percent(0.5)
+    );
+    assert_eq!(style_of(html, "c").height, px(12.0));
+}
