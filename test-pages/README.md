@@ -22,7 +22,7 @@ cargo run -p prism -- test-pages/kitchen-sink.html
 | `positioning.html` | `position` relative/absolute/fixed, offsets and percentages, static positions, shrink-to-fit, `z-index` and stacking contexts, `overflow: hidden`, `visibility`, `opacity`, relative inline spans. Every bar should be green. |
 | `inline-block.html` | `display: inline-block` in lines of text, shrink-to-fit, baselines, `vertical-align`, `text-indent` and `word-spacing`. Compare with another browser. |
 | `sizing.html` | `box-sizing`, `min-`/`max-width` and `-height`, `calc()` and `clamp()`. Green boxes fill red slots exactly. |
-| `images.html` | `<img>` with PNG and SVG: natural sizes, `width`/`height` attributes, aspect ratio, CSS sizes, block and positioned images, missing images. Images are in `images/`, drawn for these tests. |
+| `images.html` | `<img>` with PNG, ICO and SVG: natural sizes, `width`/`height` attributes, aspect ratio, CSS sizes, block and positioned images, missing images. Images are in `images/`, drawn for these tests. |
 | `backgrounds.html` | `background-image` sprites, tiling, `background-size` (`cover`, `contain`, lengths), `background-position` keywords and edge offsets, the `background` shorthand, and `linear-gradient()`. Compare with another browser. |
 | `form-controls.html` | Text fields (values, placeholders, `size`), text areas, buttons, selects (the `selected` option), checkboxes and radio buttons, tall fields centring their text, and `appearance: none`. Compare with another browser. |
 | `floats.html` | Text flowing around left and right floats, `clear`, a grid of floats snagging, boxes that start a formatting context sitting beside floats, a float within a line, and an inline-block beside a floated sidebar. Compare with another browser. |

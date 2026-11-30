@@ -1,5 +1,5 @@
-//! Decoding the images pages use: PNG with the `image` crate, and SVG,
-//! rasterized with `resvg`.
+//! Decoding the images pages use: PNG and ICO (such as favicons) with the
+//! `image` crate, and SVG, rasterized with `resvg`.
 //!
 //! Images decode to premultiplied RGBA8 pixels, shared through an [`Arc`]
 //! so a decoded image can be drawn from any thread without copying. An
@@ -79,16 +79,23 @@ impl std::error::Error for DecodeError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Png,
+    /// A Windows icon: one or more images, of which the largest is used.
+    Ico,
     Svg,
 }
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// An icon resource's header: reserved, then type 1 (icon).
+const ICO_SIGNATURE: &[u8] = b"\x00\x00\x01\x00";
 
 /// The format of `bytes`, from their content, or else from the declared
 /// MIME type `essence` (such as `image/svg+xml`).
 pub fn sniff(bytes: &[u8], essence: Option<&str>) -> Option<Format> {
     if bytes.starts_with(PNG_SIGNATURE) {
         return Some(Format::Png);
+    }
+    if bytes.starts_with(ICO_SIGNATURE) {
+        return Some(Format::Ico);
     }
     if essence.is_some_and(|e| e.eq_ignore_ascii_case("image/svg+xml")) {
         return Some(Format::Svg);
@@ -103,13 +110,14 @@ pub fn sniff(bytes: &[u8], essence: Option<&str>) -> Option<Format> {
 /// Decodes `bytes`, whose declared MIME type is `essence` if known.
 pub fn decode(bytes: &[u8], essence: Option<&str>) -> Result<Image, DecodeError> {
     match sniff(bytes, essence).ok_or(DecodeError::Unsupported)? {
-        Format::Png => decode_png(bytes),
+        Format::Png => decode_raster(bytes, image::ImageFormat::Png),
+        Format::Ico => decode_raster(bytes, image::ImageFormat::Ico),
         Format::Svg => decode_svg(bytes),
     }
 }
 
-fn decode_png(bytes: &[u8]) -> Result<Image, DecodeError> {
-    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+fn decode_raster(bytes: &[u8], format: image::ImageFormat) -> Result<Image, DecodeError> {
+    let decoded = image::load_from_memory_with_format(bytes, format)
         .map_err(|err| DecodeError::Invalid(err.to_string()))?
         .into_rgba8();
     let (width, height) = decoded.dimensions();
@@ -219,6 +227,49 @@ mod tests {
             stretchy.fit(0.0, 0.0, 100.0, 100.0),
             (0.0, 0.0, 100.0, 100.0)
         );
+    }
+
+    /// An icon holding two images: the 2×1 PNG, and a 3×2 32-bit BMP whose
+    /// pixels are all blue.
+    fn ico() -> Vec<u8> {
+        let png = png();
+        let mut bmp = Vec::new();
+        // BITMAPINFOHEADER: the height counts the image and its mask.
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&3i32.to_le_bytes());
+        bmp.extend_from_slice(&4i32.to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&32u16.to_le_bytes());
+        bmp.extend_from_slice(&[0; 24]);
+        for _ in 0..6 {
+            bmp.extend_from_slice(&[255, 0, 0, 255]);
+        }
+        // The AND mask: 2 rows of 3 bits, each padded to 4 bytes.
+        bmp.extend_from_slice(&[0; 8]);
+        let mut out = vec![0, 0, 1, 0, 2, 0];
+        let mut offset = 6 + 16 * 2;
+        for (width, height, bits, data) in [(2u8, 1u8, 32u16, &png), (3, 2, 32, &bmp)] {
+            out.extend_from_slice(&[width, height, 0, 0]);
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&bits.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(offset as u32).to_le_bytes());
+            offset += data.len();
+        }
+        out.extend_from_slice(&png);
+        out.extend_from_slice(&bmp);
+        out
+    }
+
+    #[test]
+    fn decodes_the_largest_image_in_an_icon() {
+        let bytes = ico();
+        assert_eq!(sniff(&bytes, None), Some(Format::Ico));
+        let image = decode(&bytes, Some("image/x-icon")).unwrap();
+        assert_eq!((image.width, image.height), (3, 2));
+        assert_eq!((image.natural_width, image.natural_height), (3.0, 2.0));
+        assert_eq!(&image.pixels[..4], &[0, 0, 255, 255]);
+        assert!(!image.keeps_aspect_ratio);
     }
 
     #[test]
