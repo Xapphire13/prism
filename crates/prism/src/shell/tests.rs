@@ -813,6 +813,29 @@ fn hovering_restyles_the_page() {
 }
 
 #[test]
+fn scrolling_under_a_still_pointer_hovers_once_it_settles() {
+    let (page, _) = links_pages("scrolling_under_a_still_pointer");
+    let mut window = window(navigator(page.url()));
+    settle(&mut window);
+    let (red, green) = ([200, 0, 0], [0, 160, 0]);
+    // Over the link above the box, then scroll the box up under the
+    // pointer.
+    hover_page(&mut window, JUMP);
+    let (x, y) = on_page(&window, JUMP.0, JUMP.1);
+    window.scroll(x, y, BOX.1 - JUMP.1);
+    window.frame();
+    let scrolling = window_pixels(&mut window);
+    assert!(pixels_near(&scrolling, red) > 10_000, "not hovered yet");
+    assert_eq!(pixels_near(&scrolling, green), 0);
+
+    // Still for a moment: now it's hovered.
+    settle(&mut window);
+    let settled = window_pixels(&mut window);
+    assert!(pixels_near(&settled, green) > 10_000, "the box turns green");
+    assert_eq!(pixels_near(&settled, red), 0);
+}
+
+#[test]
 fn hovering_a_link_shows_where_it_goes() {
     let (page, next) = links_pages("hovering_a_link_shows_where_it_goes");
     let navigator = navigator(page.url());

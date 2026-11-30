@@ -4,8 +4,11 @@
 //! link follows it (⌘-click opens it in a background tab), and a status
 //! line at the bottom left shows where a hovered link goes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
 
 use fernui::prelude::*;
 use fernui::reactive::request_redraw;
@@ -180,6 +183,7 @@ impl<F: Fn() -> Rc<Page> + 'static> View for PageCanvas<F> {
             viewport_height: 0.0,
             interaction: self.interaction,
             pointer: PointerState::default(),
+            scrolling: Rc::default(),
         })
     }
 }
@@ -245,6 +249,81 @@ struct PageCanvasWidget {
     viewport_height: f64,
     interaction: Option<Interaction>,
     pointer: PointerState,
+    scrolling: Rc<Scrolling>,
+}
+
+/// How long the page must stay still under the pointer before what's
+/// under it is hovered.
+const HOVER_DELAY: Duration = Duration::from_millis(100);
+
+/// Tracks the page scrolling under a still pointer, to hover what's under
+/// it once it settles.
+#[derive(Default)]
+struct Scrolling {
+    /// The page point under the pointer as of the last layout.
+    point: Cell<Option<Point>>,
+    /// When that point last changed.
+    moved: Cell<Option<Instant>>,
+    /// Whether a task is waiting to redraw once scrolling settles.
+    waiting: Cell<bool>,
+}
+
+impl Scrolling {
+    /// Whether the page has been still under the pointer, at `point`, for
+    /// [`HOVER_DELAY`]. If it hasn't, a redraw comes once it has.
+    fn settled(self: &Rc<Self>, point: Point) -> bool {
+        let now = Instant::now();
+        if self.point.replace(Some(point)) != Some(point) {
+            self.moved.set(Some(now));
+        }
+        let Some(moved) = self.moved.get() else {
+            return true;
+        };
+        if now.duration_since(moved) >= HOVER_DELAY {
+            return true;
+        }
+        if !self.waiting.replace(true) {
+            let this = self.clone();
+            fernui::spawn(async move {
+                // Each scroll pushes the deadline back.
+                while let Some(moved) = this.moved.get()
+                    && let Some(left) = (moved + HOVER_DELAY).checked_duration_since(Instant::now())
+                    && !left.is_zero()
+                {
+                    sleep(left).await;
+                }
+                this.waiting.set(false);
+                request_redraw();
+            });
+        }
+        false
+    }
+}
+
+/// Finishes after `duration`, timed on a thread of its own, since FernUI
+/// has no timers.
+fn sleep(duration: Duration) -> impl Future<Output = ()> {
+    /// Whether the time is up, and the task to wake when it is.
+    type Shared = Arc<Mutex<(bool, Option<Waker>)>>;
+    let shared: Shared = Arc::default();
+    let timer = shared.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(duration);
+        let mut state = timer.lock().unwrap();
+        state.0 = true;
+        if let Some(waker) = state.1.take() {
+            waker.wake();
+        }
+    });
+    std::future::poll_fn(move |cx| {
+        let mut state = shared.lock().unwrap();
+        if state.0 {
+            Poll::Ready(())
+        } else {
+            state.1 = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    })
 }
 
 impl PageCanvasWidget {
@@ -386,13 +465,17 @@ impl Widget for PageCanvasWidget {
                 page,
             });
         }
-        // The page moved under a still pointer, by scrolling or because a
-        // new page is showing: hover what's there now.
+        // The page moved under a still pointer: hover what's there now if
+        // a new page is showing, or once scrolling settles. Hovering each
+        // element that passes under the pointer would restyle the page
+        // for every one, so browsers wait too.
         if let Some(viewport) = self.pointer.viewport
             && self.pointer.press.is_none()
         {
             let point = Point::new(viewport.x, viewport.y + self.offset());
-            if self.pointer.tested != Some(point) {
+            if self.pointer.tested != Some(point)
+                && (self.pointer.tested.is_none() || self.scrolling.settled(point))
+            {
                 self.pointer_at(point);
             }
         }
