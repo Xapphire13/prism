@@ -868,6 +868,7 @@ mod tests {
             "ua-defaults",
             "kitchen-sink",
             "links",
+            "inline-block",
         ] {
             let (pixels, width, height) = render(name);
             assert!(height > 300, "{name} is only {height}px tall");

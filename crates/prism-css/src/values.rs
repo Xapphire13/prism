@@ -109,8 +109,8 @@ impl LengthPercentageAuto {
 }
 
 /// How an element generates boxes. Values the engine doesn't support yet map
-/// to the nearest of these: `inline-*` to [`Display::Inline`], everything
-/// else to [`Display::Block`].
+/// to the nearest of these: `inline-flex`, `inline-grid` and `inline-table`
+/// to [`Display::InlineBlock`], everything else to [`Display::Block`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Display {
     #[default]
@@ -118,8 +118,27 @@ pub enum Display {
     Block,
     /// A block with a list marker.
     ListItem,
+    /// A block laid out as one unit in a line of inline content.
+    InlineBlock,
     /// No box, for the element or its descendants.
     None,
+}
+
+/// The computed `vertical-align`: where an inline box sits in its line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum VerticalAlign {
+    #[default]
+    Baseline,
+    Sub,
+    Super,
+    TextTop,
+    TextBottom,
+    Middle,
+    Top,
+    Bottom,
+    /// Raised by this many px (lowered if negative). Percentages are
+    /// already resolved against the element's line height.
+    Length(f32),
 }
 
 /// How an element is positioned.
@@ -652,6 +671,69 @@ pub(crate) fn parse_opacity(input: &mut Parser) -> Result<f32, ()> {
     Ok(value.clamp(0.0, 1.0))
 }
 
+/// `vertical-align` as written: a keyword, a length or a percentage of
+/// the line height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SpecifiedVerticalAlign {
+    Keyword(VerticalAlign),
+    Length(Length),
+    Percent(f32),
+}
+
+pub(crate) fn parse_vertical_align(input: &mut Parser) -> Result<SpecifiedVerticalAlign, ()> {
+    if let Ok(name) = input.try_parse(|i| i.expect_ident_cloned()) {
+        return Ok(SpecifiedVerticalAlign::Keyword(
+            match_ignore_ascii_case! { &name,
+                "baseline" => VerticalAlign::Baseline,
+                "sub" => VerticalAlign::Sub,
+                "super" => VerticalAlign::Super,
+                "text-top" => VerticalAlign::TextTop,
+                "text-bottom" => VerticalAlign::TextBottom,
+                "middle" => VerticalAlign::Middle,
+                "top" => VerticalAlign::Top,
+                "bottom" => VerticalAlign::Bottom,
+                _ => return Err(()),
+            },
+        ));
+    }
+    Ok(
+        match parse_length(
+            input,
+            LengthRules {
+                percent: true,
+                auto: false,
+                negative: true,
+            },
+        )? {
+            SpecifiedLength::Length(length) => SpecifiedVerticalAlign::Length(length),
+            SpecifiedLength::Percent(fraction) => SpecifiedVerticalAlign::Percent(fraction),
+            SpecifiedLength::Auto => return Err(()),
+        },
+    )
+}
+
+/// `word-spacing` and `letter-spacing`: `normal` (no extra space) or a
+/// length.
+pub(crate) fn parse_spacing(input: &mut Parser) -> Result<Length, ()> {
+    if input
+        .try_parse(|i| i.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(Length::Px(0.0));
+    }
+    match parse_length(
+        input,
+        LengthRules {
+            percent: false,
+            auto: false,
+            negative: true,
+        },
+    )? {
+        SpecifiedLength::Length(length) => Ok(length),
+        _ => Err(()),
+    }
+}
+
 pub(crate) fn display_keyword(name: &str) -> Option<Display> {
     Some(match name {
         "none" => Display::None,
@@ -661,8 +743,8 @@ pub(crate) fn display_keyword(name: &str) -> Option<Display> {
             Display::Block
         }
         "list-item" => Display::ListItem,
-        "inline" | "inline-block" | "inline-flex" | "inline-grid" | "inline-table"
-        | "ruby-text" => Display::Inline,
+        "inline" | "ruby-text" => Display::Inline,
+        "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => Display::InlineBlock,
         _ => return None,
     })
 }

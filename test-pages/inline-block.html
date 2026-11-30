@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inline-blocks</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .chip { display: inline-block; padding: 4px 10px; margin: 2px; border: 1px solid #90caf9; background: #e3f2fd;
+          border-radius: 12px; }
+  .tile { display: inline-block; width: 120px; padding: 8px; margin: 0 8px 8px 0; background: #fff8e1;
+          border: 1px solid #ffcc80; vertical-align: top; }
+  .tile strong { display: block; }
+  .align { line-height: 24px; background: #f3e5f5; }
+  .align span { display: inline-block; width: 28px; height: 14px; background: #7b1fa2; }
+  .align .tall { height: 48px; background: #ce93d8; }
+  .indent { text-indent: 2em; }
+  .hidden-text { display: inline-block; width: 120px; overflow: hidden; text-indent: -10000px;
+                 background: #2e7d32; color: transparent; }
+  .row { word-spacing: -4px; }
+  .row .field { display: inline-block; width: 60%; height: 32px; border: 1px solid #888; vertical-align: top;
+                word-spacing: normal; }
+  .row .button { display: inline-block; height: 32px; padding: 0 12px; line-height: 32px; background: #1565c0;
+                 color: white; vertical-align: top; word-spacing: normal; }
+  .grid { text-align: center; }
+  .grid li { display: inline-block; padding: 0 8px; }
+</style>
+</head>
+<body>
+<h1>Inline-blocks</h1>
+<p class="intro">Boxes that sit in a line of text like a word, but have their own width, padding and borders.</p>
+
+<section>
+  <h2>In a line</h2>
+  <p>Chips flow with the text and wrap like words: <span class="chip">one</span><span class="chip">two</span>
+  <span class="chip">three words long</span> <span class="chip">four</span> and the text carries on after them,
+  <span class="chip">five</span> <span class="chip">six</span>.</p>
+  <div>
+    <div class="tile"><strong>Top-aligned</strong>A tile with a fixed width that wraps its text.</div><div class="tile"><strong>Short</strong>Two lines.</div><div class="tile"><strong>Tiles</strong>Their tops line up, as they're vertical-align: top.</div>
+  </div>
+</section>
+
+<section>
+  <h2>vertical-align</h2>
+  <p class="align">x <span class="tall"></span> baseline <span></span> top <span style="vertical-align: top"></span>
+  middle <span style="vertical-align: middle"></span> bottom <span style="vertical-align: bottom"></span>
+  text-top <span style="vertical-align: text-top"></span> 6px <span style="vertical-align: 6px"></span></p>
+  <p>The dark boxes sit on the baseline, at the top of the line, centred on the x-height, at the bottom of the
+  line, at the top of the text, and 6px above the baseline.</p>
+</section>
+
+<section>
+  <h2>Text indent and word spacing</h2>
+  <p class="indent">This paragraph's first line starts two ems in, and the lines after it start at the left edge
+  as usual, however long the paragraph runs.</p>
+  <p>A green box whose text is pushed far off to the left and clipped: <span class="hidden-text">Hidden</span></p>
+  <div class="row"><span class="field"></span> <span class="button">Go</span></div>
+  <p>The field and the button above touch: word-spacing: -4px cancels the space between them.</p>
+  <ul class="grid"><li>Alpha</li><li>Beta</li><li>Gamma</li><li>Delta</li><li>Epsilon</li></ul>
+</section>
+</body>
+</html>

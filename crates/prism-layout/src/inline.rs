@@ -66,6 +66,47 @@ pub(crate) fn relative_offset(
 pub(crate) struct InlineLayout<'b, 'a> {
     pub text: Option<TextFragment>,
     pub out_of_flow: Vec<(&'b BlockBox<'a>, f32, f32)>,
+    /// Where each atomic inline's margin box goes, by its index in the
+    /// sizes given, relative to the text's top-left.
+    pub atomics: Vec<(usize, f32, f32)>,
+}
+
+/// An atomic inline (an inline-block), already laid out: what the line
+/// needs to know to place it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AtomicSize {
+    /// Its margin box.
+    pub width: f32,
+    pub height: f32,
+    /// Its baseline, from the top of its margin box, or `None` to use its
+    /// bottom margin edge.
+    pub baseline: Option<f32>,
+    pub vertical_align: prism_css::VerticalAlign,
+}
+
+/// The bit marking an inline box as an atomic inline.
+const ATOMIC: u64 = 1 << 62;
+
+/// Whether an inline box id is a span's edge, rather than a placeholder
+/// or atomic inline.
+pub(crate) fn is_edge(id: u64) -> bool {
+    id & (PLACEHOLDER | ATOMIC) == 0
+}
+
+/// Parley's vertical alignment for a computed `vertical-align`.
+fn vertical_align(align: prism_css::VerticalAlign) -> parley::VerticalAlign {
+    use prism_css::VerticalAlign as V;
+    match align {
+        V::Baseline => parley::VerticalAlign::BASELINE,
+        V::Sub => parley::VerticalAlign::SUB,
+        V::Super => parley::VerticalAlign::SUPER,
+        V::TextTop => parley::VerticalAlign::TEXT_TOP,
+        V::TextBottom => parley::VerticalAlign::TEXT_BOTTOM,
+        V::Middle => parley::VerticalAlign::MIDDLE,
+        V::Top => parley::VerticalAlign::TOP,
+        V::Bottom => parley::VerticalAlign::BOTTOM,
+        V::Length(px) => parley::VerticalAlign::length(px),
+    }
 }
 
 /// The bit marking an inline box as an out-of-flow box's placeholder,
@@ -99,21 +140,20 @@ pub(crate) fn layout_inline<'b, 'a>(
     container: &ComputedStyle,
     decorations: TextDecorations,
     items: &'b [InlineItem<'a>],
+    atomics: &[AtomicSize],
     width: f32,
 ) -> InlineLayout<'b, 'a> {
     let root = text_style(container, None, decorations);
     let mut builder = layout_cx.tree_builder(font_cx, 1.0, true, &root);
     let mut spans = Vec::new();
     let mut placeholders = Vec::new();
-    push_items(
-        &mut builder,
-        items,
-        None,
-        decorations,
-        &mut spans,
-        &mut placeholders,
-        width,
-    );
+    Pushed {
+        spans: &mut spans,
+        placeholders: &mut placeholders,
+        atomics,
+        next_atomic: 0,
+    }
+    .items(&mut builder, items, None, decorations, width);
     let (mut layout, text) = builder.build();
     if text.is_empty() {
         return InlineLayout {
@@ -122,6 +162,7 @@ pub(crate) fn layout_inline<'b, 'a>(
                 .into_iter()
                 .map(|block| (block, 0.0, 0.0))
                 .collect(),
+            atomics: Vec::new(),
         };
     }
     layout.set_alignment(
@@ -133,6 +174,10 @@ pub(crate) fn layout_inline<'b, 'a>(
         },
         AlignmentOptions::default(),
     );
+    let indent = container.text_indent.resolve(width);
+    if indent != 0.0 {
+        layout.set_text_indent(indent, parley::IndentOptions::default());
+    }
     layout.break_all_lines(Some(width));
     // Each span's offset, with those of the spans around it.
     let mut span_offsets: Vec<(f32, f32)> = Vec::with_capacity(spans.len());
@@ -142,14 +187,19 @@ pub(crate) fn layout_inline<'b, 'a>(
     }
     let inlines = inline_fragments(&layout, &spans, &span_offsets);
     let mut out_of_flow = Vec::with_capacity(placeholders.len());
+    let mut placed = Vec::with_capacity(atomics.len());
     for line in layout.lines() {
         let top = line.metrics().block_min_coord;
         for item in line.items() {
-            if let PositionedLayoutItem::InlineBox(placeholder) = item
-                && placeholder.id & PLACEHOLDER != 0
-            {
-                let index = (placeholder.id & !PLACEHOLDER) as usize;
-                out_of_flow.push((placeholders[index], placeholder.x, top));
+            let PositionedLayoutItem::InlineBox(inline_box) = item else {
+                continue;
+            };
+            if inline_box.id & PLACEHOLDER != 0 {
+                let index = (inline_box.id & !PLACEHOLDER) as usize;
+                out_of_flow.push((placeholders[index], inline_box.x, top));
+            } else if inline_box.id & ATOMIC != 0 {
+                let index = (inline_box.id & !ATOMIC) as usize;
+                placed.push((index, inline_box.x, inline_box.y));
             }
         }
     }
@@ -162,6 +212,7 @@ pub(crate) fn layout_inline<'b, 'a>(
             span_offsets,
         }),
         out_of_flow,
+        atomics: placed,
     }
 }
 
@@ -190,79 +241,113 @@ fn edge_id(index: usize, end: bool) -> u64 {
     ((index as u64) << 1) | u64::from(end)
 }
 
-/// Pushes `items` inside span `parent` (or the block, if `None`), whose
-/// text is drawn with `decorations`.
-fn push_items<'b, 'a>(
-    builder: &mut TreeBuilder<TextBrush>,
-    items: &'b [InlineItem<'a>],
-    parent: Option<usize>,
-    decorations: TextDecorations,
-    spans: &mut Vec<Span>,
-    placeholders: &mut Vec<&'b BlockBox<'a>>,
-    containing_width: f32,
-) {
-    for item in items {
-        match item {
-            InlineItem::Text(text) => builder.push_text(text),
-            InlineItem::OutOfFlow(block) => {
-                let mut placeholder = edge_box(PLACEHOLDER | placeholders.len() as u64, 0.0);
-                placeholder.kind = InlineBoxKind::InFlow;
-                builder.push_inline_box(placeholder);
-                placeholders.push(block);
-            }
-            InlineItem::LineBreak(style) => {
-                builder.push_style_span(TextStyle {
-                    white_space_collapse: WhiteSpaceCollapse::Preserve,
-                    ..text_style(style, parent.map(|p| p as u32), decorations)
-                });
-                builder.push_text("\n");
-                builder.pop_style_span();
-            }
-            InlineItem::Span {
-                node,
-                style,
-                decorations: span_decorations,
-                children,
-            } => {
-                let resolve = |lp: prism_css::LengthPercentage| lp.resolve(containing_width);
-                let margin =
-                    |m: prism_css::LengthPercentageAuto| m.resolve(containing_width).unwrap_or(0.0);
-                let index = spans.len();
-                spans.push(Span {
-                    node: *node,
-                    parent,
-                    style_background: style.background_color,
-                    border: style.border,
-                    padding: Edges {
-                        top: resolve(style.padding.top),
-                        right: resolve(style.padding.right),
-                        bottom: resolve(style.padding.bottom),
-                        left: resolve(style.padding.left),
-                    },
-                    margin_left: margin(style.margin.left),
-                    margin_right: margin(style.margin.right),
-                    offset: relative_offset(style, containing_width, None),
-                    hidden: !style.visibility.is_visible(),
-                });
-                builder.push_style_span(text_style(style, Some(index as u32), *span_decorations));
-                let start = spans[index].start_width();
-                if start > 0.0 {
-                    builder.push_inline_box(edge_box(edge_id(index, false), start));
+/// Pushes inline items into a Parley tree, keeping track of the spans,
+/// out-of-flow placeholders and atomic inlines it meets.
+struct Pushed<'s, 'b, 'a> {
+    spans: &'s mut Vec<Span>,
+    placeholders: &'s mut Vec<&'b BlockBox<'a>>,
+    /// The sizes of the atomic inlines, in tree order.
+    atomics: &'s [AtomicSize],
+    next_atomic: usize,
+}
+
+impl<'b, 'a> Pushed<'_, 'b, 'a> {
+    /// Pushes `items` inside span `parent` (or the block, if `None`), whose
+    /// text is drawn with `decorations`.
+    fn items(
+        &mut self,
+        builder: &mut TreeBuilder<TextBrush>,
+        items: &'b [InlineItem<'a>],
+        parent: Option<usize>,
+        decorations: TextDecorations,
+        containing_width: f32,
+    ) {
+        for item in items {
+            match item {
+                InlineItem::Text(text) => builder.push_text(text),
+                InlineItem::OutOfFlow(block) => {
+                    builder.push_inline_box(edge_box(
+                        PLACEHOLDER | self.placeholders.len() as u64,
+                        0.0,
+                    ));
+                    self.placeholders.push(block);
                 }
-                push_items(
-                    builder,
+                InlineItem::Atomic(_) => {
+                    let index = self.next_atomic;
+                    self.next_atomic += 1;
+                    let size = self.atomics.get(index).copied().unwrap_or(AtomicSize {
+                        width: 0.0,
+                        height: 0.0,
+                        baseline: None,
+                        vertical_align: Default::default(),
+                    });
+                    builder.push_inline_box(InlineBox {
+                        id: ATOMIC | index as u64,
+                        kind: InlineBoxKind::InFlow,
+                        index: 0,
+                        width: size.width,
+                        height: size.height,
+                        baseline: size.baseline,
+                        vertical_align: vertical_align(size.vertical_align),
+                    });
+                }
+                InlineItem::LineBreak(style) => {
+                    builder.push_style_span(TextStyle {
+                        white_space_collapse: WhiteSpaceCollapse::Preserve,
+                        ..text_style(style, parent.map(|p| p as u32), decorations)
+                    });
+                    builder.push_text("\n");
+                    builder.pop_style_span();
+                }
+                InlineItem::Span {
+                    node,
+                    style,
+                    decorations: span_decorations,
                     children,
-                    Some(index),
-                    *span_decorations,
-                    spans,
-                    placeholders,
-                    containing_width,
-                );
-                let end = spans[index].end_width();
-                if end > 0.0 {
-                    builder.push_inline_box(edge_box(edge_id(index, true), end));
+                } => {
+                    let resolve = |lp: prism_css::LengthPercentage| lp.resolve(containing_width);
+                    let margin = |m: prism_css::LengthPercentageAuto| {
+                        m.resolve(containing_width).unwrap_or(0.0)
+                    };
+                    let index = self.spans.len();
+                    self.spans.push(Span {
+                        node: *node,
+                        parent,
+                        style_background: style.background_color,
+                        border: style.border,
+                        padding: Edges {
+                            top: resolve(style.padding.top),
+                            right: resolve(style.padding.right),
+                            bottom: resolve(style.padding.bottom),
+                            left: resolve(style.padding.left),
+                        },
+                        margin_left: margin(style.margin.left),
+                        margin_right: margin(style.margin.right),
+                        offset: relative_offset(style, containing_width, None),
+                        hidden: !style.visibility.is_visible(),
+                    });
+                    builder.push_style_span(text_style(
+                        style,
+                        Some(index as u32),
+                        *span_decorations,
+                    ));
+                    let start = self.spans[index].start_width();
+                    if start > 0.0 {
+                        builder.push_inline_box(edge_box(edge_id(index, false), start));
+                    }
+                    self.items(
+                        builder,
+                        children,
+                        Some(index),
+                        *span_decorations,
+                        containing_width,
+                    );
+                    let end = self.spans[index].end_width();
+                    if end > 0.0 {
+                        builder.push_inline_box(edge_box(edge_id(index, true), end));
+                    }
+                    builder.pop_style_span();
                 }
-                builder.pop_style_span();
             }
         }
     }
@@ -334,6 +419,9 @@ fn text_style(
         white_space_collapse,
         text_wrap_mode,
         overflow_wrap: OverflowWrap::Normal,
+        vertical_align: vertical_align(style.vertical_align),
+        word_spacing: style.word_spacing,
+        letter_spacing: style.letter_spacing,
         ..TextStyle::default()
     }
 }
@@ -391,7 +479,7 @@ fn inline_fragments(
                         extend(&mut extents, index, left, right, Some(vertical));
                     }
                 }
-                PositionedLayoutItem::InlineBox(edge) if edge.id & PLACEHOLDER != 0 => {}
+                PositionedLayoutItem::InlineBox(edge) if !is_edge(edge.id) => {}
                 PositionedLayoutItem::InlineBox(edge) => {
                     let index = (edge.id >> 1) as usize;
                     let end = edge.id & 1 == 1;
@@ -470,25 +558,26 @@ fn extend(
 /// The min-content and max-content widths of `items` in a block whose
 /// style is `container`: the narrowest it can be without overflowing, and
 /// the width it takes without breaking lines.
+///
+/// `atomics` are the sizes of the atomic inlines in `items`, in tree order.
 pub(crate) fn inline_content_widths(
     layout_cx: &mut LayoutContext<TextBrush>,
     font_cx: &mut FontContext,
     container: &ComputedStyle,
     items: &[InlineItem],
+    atomics: &[AtomicSize],
 ) -> (f32, f32) {
     let root = text_style(container, None, TextDecorations::NONE);
     let mut builder = layout_cx.tree_builder(font_cx, 1.0, true, &root);
     let mut spans = Vec::new();
     let mut placeholders = Vec::new();
-    push_items(
-        &mut builder,
-        items,
-        None,
-        TextDecorations::NONE,
-        &mut spans,
-        &mut placeholders,
-        0.0,
-    );
+    Pushed {
+        spans: &mut spans,
+        placeholders: &mut placeholders,
+        atomics,
+        next_atomic: 0,
+    }
+    .items(&mut builder, items, None, TextDecorations::NONE, 0.0);
     let (layout, text) = builder.build();
     if text.is_empty() {
         return (0.0, 0.0);

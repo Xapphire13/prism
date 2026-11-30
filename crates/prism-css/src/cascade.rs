@@ -19,6 +19,7 @@ use crate::stylesheet::{DeclarationBlock, StyleRule, Stylesheet, parse_declarati
 use crate::values::{
     Display, Length, LengthPercentage, LengthPercentageAuto, LineHeight, MEDIUM_BORDER_WIDTH,
     Overflow, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight,
+    SpecifiedVerticalAlign, VerticalAlign,
 };
 
 static USER_AGENT: LazyLock<Stylesheet> =
@@ -417,7 +418,9 @@ fn compute(
         }
     }
     // Absolutely positioned boxes are blocks.
-    if style.position.is_out_of_flow() && style.display == Display::Inline {
+    if style.position.is_out_of_flow()
+        && matches!(style.display, Display::Inline | Display::InlineBlock)
+    {
         style.display = Display::Block;
     }
     // A border with no style takes no space.
@@ -539,6 +542,35 @@ impl Context<'_> {
             (L::OverflowX, SpecifiedValue::Overflow(o)) => style.overflow_x = *o,
             (L::OverflowY, SpecifiedValue::Overflow(o)) => style.overflow_y = *o,
             (L::Opacity, SpecifiedValue::Opacity(o)) => style.opacity = *o,
+            (L::VerticalAlign, SpecifiedValue::VerticalAlign(align)) => {
+                style.vertical_align = match *align {
+                    SpecifiedVerticalAlign::Keyword(keyword) => keyword,
+                    SpecifiedVerticalAlign::Length(length) => {
+                        VerticalAlign::Length(self.length(style, length))
+                    }
+                    // Of the line height; `normal` counts as 1.2.
+                    SpecifiedVerticalAlign::Percent(fraction) => VerticalAlign::Length(
+                        fraction
+                            * style
+                                .line_height
+                                .resolve(style.font_size)
+                                .unwrap_or(style.font_size * 1.2),
+                    ),
+                };
+            }
+            (L::TextIndent, SpecifiedValue::Length(length)) => {
+                style.text_indent = match self.length_percentage_auto(style, *length) {
+                    LengthPercentageAuto::Px(px) => LengthPercentage::Px(px),
+                    LengthPercentageAuto::Percent(f) => LengthPercentage::Percent(f),
+                    LengthPercentageAuto::Auto => LengthPercentage::Px(0.0),
+                };
+            }
+            (L::WordSpacing, SpecifiedValue::Spacing(length)) => {
+                style.word_spacing = self.length(style, *length);
+            }
+            (L::LetterSpacing, SpecifiedValue::Spacing(length)) => {
+                style.letter_spacing = self.length(style, *length);
+            }
             (id, value) => unreachable!("{value:?} isn't a value of {id:?}"),
         }
     }
@@ -602,5 +634,9 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::OverflowX => style.overflow_x = source.overflow_x,
         L::OverflowY => style.overflow_y = source.overflow_y,
         L::Opacity => style.opacity = source.opacity,
+        L::VerticalAlign => style.vertical_align = source.vertical_align,
+        L::TextIndent => style.text_indent = source.text_indent,
+        L::WordSpacing => style.word_spacing = source.word_spacing,
+        L::LetterSpacing => style.letter_spacing = source.letter_spacing,
     }
 }

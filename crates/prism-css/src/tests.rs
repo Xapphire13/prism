@@ -293,7 +293,7 @@ fn parses_font_families() {
 fn display_maps_unsupported_values() {
     for (value, expected) in [
         ("flex", Display::Block),
-        ("inline-block", Display::Inline),
+        ("inline-grid", Display::InlineBlock),
         ("list-item", Display::ListItem),
         ("table-cell", Display::Block),
         ("none", Display::None),
@@ -1199,4 +1199,52 @@ fn anonymous_styles_inherit_only_inherited_properties() {
     assert_eq!(anonymous.position, Position::Static);
     assert_eq!(anonymous.overflow_x, Overflow::Visible);
     assert_eq!(anonymous.margin.top, px(0.0));
+}
+
+// Inline-block, vertical-align, text-indent and spacing.
+
+#[test]
+fn parses_inline_block_and_its_relatives() {
+    for (value, display) in [
+        ("inline-block", Display::InlineBlock),
+        ("inline-flex", Display::InlineBlock),
+        ("inline-table", Display::InlineBlock),
+        ("inline", Display::Inline),
+    ] {
+        let style = style_with(&format!("#t {{ display: {value} }}"), "<p id=t>x</p>");
+        assert_eq!(style.display, display, "{value}");
+    }
+    let style = style_with(
+        "#t { display: inline-block; position: fixed }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.display, Display::Block);
+}
+
+#[test]
+fn parses_vertical_align_and_text_spacing() {
+    let style = style_with(
+        "#t { vertical-align: middle; text-indent: -1em; word-spacing: -4px; letter-spacing: 0.1em }",
+        "<p id=t style='font-size: 20px'>x</p>",
+    );
+    assert_eq!(style.vertical_align, VerticalAlign::Middle);
+    assert_eq!(style.text_indent, LengthPercentage::Px(-20.0));
+    assert_eq!(style.word_spacing, -4.0);
+    assert_eq!(style.letter_spacing, 2.0);
+    let style = style_with(
+        "div { text-indent: 10%; word-spacing: 3px } #t { vertical-align: 50%; line-height: 30px }",
+        "<div><span id=t>x</span></div>",
+    );
+    assert_eq!(style.vertical_align, VerticalAlign::Length(15.0));
+    // Inherited.
+    assert_eq!(style.text_indent, LengthPercentage::Percent(0.1));
+    assert_eq!(style.word_spacing, 3.0);
+    let style = style_with(
+        "#t { vertical-align: -2px; word-spacing: normal }",
+        "<b id=t>x</b>",
+    );
+    assert_eq!(
+        (style.vertical_align, style.word_spacing),
+        (VerticalAlign::Length(-2.0), 0.0)
+    );
 }

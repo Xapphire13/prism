@@ -89,7 +89,9 @@ fn hit_text(text: &TextFragment, x: f32, y: f32, container: NodeId) -> Option<Hi
                     )
                 }
                 // An out-of-flow box's placeholder takes no space.
-                PositionedLayoutItem::InlineBox(edge) if edge.id >> 63 == 1 => continue,
+                PositionedLayoutItem::InlineBox(edge) if !crate::inline::is_edge(edge.id) => {
+                    continue;
+                }
                 // A span's padding, border and margin at its start or end.
                 PositionedLayoutItem::InlineBox(edge) => (
                     edge.x,

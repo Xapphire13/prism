@@ -30,7 +30,8 @@ pub use stylesheet::Stylesheet;
 pub use values::{
     BorderSide, BorderStyle, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight,
     GenericFontFamily, LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Overflow,
-    Position, Side, TextAlign, TextDecorationLine, TextDecorationStyle, Visibility, WhiteSpace,
+    Position, Side, TextAlign, TextDecorationLine, TextDecorationStyle, VerticalAlign, Visibility,
+    WhiteSpace,
 };
 
 #[cfg(test)]

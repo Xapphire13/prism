@@ -7,7 +7,7 @@ use crate::custom::CustomProperties;
 use crate::values::{
     BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
     LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Overflow, Position,
-    TextAlign, TextDecorationLine, TextDecorationStyle, Visibility, WhiteSpace,
+    TextAlign, TextDecorationLine, TextDecorationStyle, VerticalAlign, Visibility, WhiteSpace,
 };
 
 /// The computed values of every supported property for one element: what
@@ -56,6 +56,13 @@ pub struct ComputedStyle {
     pub overflow_y: Overflow,
     /// From 0 to 1.
     pub opacity: f32,
+    pub vertical_align: VerticalAlign,
+    /// The first line's indent. Inherited.
+    pub text_indent: LengthPercentage,
+    /// Extra space between words, in px. Inherited.
+    pub word_spacing: f32,
+    /// Extra space between letters, in px. Inherited.
+    pub letter_spacing: f32,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -92,6 +99,10 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     overflow_x: Overflow::Visible,
     overflow_y: Overflow::Visible,
     opacity: 1.0,
+    vertical_align: VerticalAlign::Baseline,
+    text_indent: LengthPercentage::Px(0.0),
+    word_spacing: 0.0,
+    letter_spacing: 0.0,
     custom_properties: CustomProperties::empty(),
 });
 

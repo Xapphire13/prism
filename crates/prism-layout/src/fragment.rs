@@ -220,6 +220,22 @@ impl BoxFragment {
         (self.position.is_positioned() && self.z_index.is_some()) || self.opacity < 1.0
     }
 
+    /// The baseline of the last line of text in the box, if it has any:
+    /// an inline-block's baseline.
+    pub fn last_baseline(&self) -> Option<f32> {
+        self.children.iter().rev().find_map(|child| match child {
+            Fragment::Box(fragment) if !fragment.position.is_out_of_flow() => {
+                fragment.last_baseline()
+            }
+            Fragment::Text(text) => text
+                .layout
+                .lines()
+                .last()
+                .map(|line| text.origin.1 + line.metrics().baseline),
+            _ => None,
+        })
+    }
+
     /// The baseline of the first line of text in the box, if it has any.
     pub fn first_baseline(&self) -> Option<f32> {
         self.children.iter().find_map(|child| match child {

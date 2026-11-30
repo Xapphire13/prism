@@ -10,11 +10,12 @@ use crate::custom::UnparsedValue;
 use crate::values::{
     BorderStyle, Cursor, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType,
     Overflow, Position, Side, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength,
-    SpecifiedLineHeight, TextAlign, TextDecorationLine, TextDecorationStyle, Visibility,
-    WhiteSpace, border_style_keyword, display_keyword, font_style_keyword, list_style_type_keyword,
-    overflow_keyword, parse_border_width, parse_cursor, parse_font_family, parse_font_size,
-    parse_font_weight, parse_keyword, parse_length, parse_line_height, parse_opacity,
-    parse_text_decoration_line, parse_z_index, position_keyword, text_align_keyword,
+    SpecifiedLineHeight, SpecifiedVerticalAlign, TextAlign, TextDecorationLine,
+    TextDecorationStyle, Visibility, WhiteSpace, border_style_keyword, display_keyword,
+    font_style_keyword, list_style_type_keyword, overflow_keyword, parse_border_width,
+    parse_cursor, parse_font_family, parse_font_size, parse_font_weight, parse_keyword,
+    parse_length, parse_line_height, parse_opacity, parse_spacing, parse_text_decoration_line,
+    parse_vertical_align, parse_z_index, position_keyword, text_align_keyword,
     text_decoration_style_keyword, visibility_keyword, white_space_keyword,
 };
 
@@ -50,6 +51,10 @@ pub(crate) enum LonghandId {
     OverflowX,
     OverflowY,
     Opacity,
+    VerticalAlign,
+    TextIndent,
+    WordSpacing,
+    LetterSpacing,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -57,7 +62,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 47;
+    pub(crate) const COUNT: usize = 51;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -112,6 +117,10 @@ impl LonghandId {
             Self::OverflowX,
             Self::OverflowY,
             Self::Opacity,
+            Self::VerticalAlign,
+            Self::TextIndent,
+            Self::WordSpacing,
+            Self::LetterSpacing,
         ]
     };
 
@@ -148,6 +157,10 @@ impl LonghandId {
             Self::OverflowX => 44,
             Self::OverflowY => 45,
             Self::Opacity => 46,
+            Self::VerticalAlign => 47,
+            Self::TextIndent => 48,
+            Self::WordSpacing => 49,
+            Self::LetterSpacing => 50,
         }
     }
 
@@ -166,6 +179,9 @@ impl LonghandId {
                 | Self::ListStyleType
                 | Self::Cursor
                 | Self::Visibility
+                | Self::TextIndent
+                | Self::WordSpacing
+                | Self::LetterSpacing
         )
     }
 }
@@ -205,6 +221,9 @@ pub(crate) enum SpecifiedValue {
     Visibility(Visibility),
     Overflow(Overflow),
     Opacity(f32),
+    VerticalAlign(SpecifiedVerticalAlign),
+    /// `word-spacing` or `letter-spacing`.
+    Spacing(Length),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -267,6 +286,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         "overflow-x" => one(L::OverflowX),
         "overflow-y" => one(L::OverflowY),
         "opacity" => one(L::Opacity),
+        "vertical-align" => one(L::VerticalAlign),
+        "text-indent" => one(L::TextIndent),
+        "word-spacing" => one(L::WordSpacing),
+        "letter-spacing" => one(L::LetterSpacing),
         "font" => Some(vec![
             L::FontStyle,
             L::FontWeight,
@@ -449,6 +472,16 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
             SpecifiedValue::Overflow(parse_keyword(input, overflow_keyword)?)
         }
         L::Opacity => SpecifiedValue::Opacity(parse_opacity(input)?),
+        L::VerticalAlign => SpecifiedValue::VerticalAlign(parse_vertical_align(input)?),
+        L::TextIndent => length(
+            input,
+            LengthRules {
+                percent: true,
+                auto: false,
+                negative: true,
+            },
+        )?,
+        L::WordSpacing | L::LetterSpacing => SpecifiedValue::Spacing(parse_spacing(input)?),
     })
 }
 

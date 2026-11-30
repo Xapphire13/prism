@@ -5,9 +5,11 @@
 use parley::{FontContext, LayoutContext};
 use prism_css::{ComputedStyle, Edges, LengthPercentageAuto, Position, Side};
 
-use crate::box_tree::{BlockBox, Contents, Marker};
+use crate::box_tree::{BlockBox, Contents, InlineItem, Marker};
 use crate::fragment::{BoxFragment, Fragment, MarkerFragment, MarkerKind, Rect, TextBrush};
-use crate::inline::{inline_content_widths, layout_inline, layout_line, relative_offset};
+use crate::inline::{
+    AtomicSize, inline_content_widths, layout_inline, layout_line, relative_offset,
+};
 
 /// Adjoining vertical margins, which collapse to the largest positive one
 /// plus the most negative one.
@@ -52,6 +54,13 @@ impl Pending<'_, '_> {
         self.x += dx;
         self.y += dy;
     }
+}
+
+/// An atomic inline, laid out with its border box at its margins' top-left
+/// corner, so at the top-left of its margin box, ready for its line.
+struct LaidAtomic<'b, 'a> {
+    laid: LaidOut<'b, 'a>,
+    size: AtomicSize,
 }
 
 /// A laid-out block, with its border box at (0, 0) until its parent
@@ -137,12 +146,16 @@ impl BlockLayout<'_> {
         match &block.contents {
             Contents::Inline(items) => {
                 content_height = 0.0;
+                let mut atomics = Vec::new();
+                self.layout_atomics(items, content_width, &mut atomics);
+                let sizes: Vec<AtomicSize> = atomics.iter().map(|a| a.size).collect();
                 let inline = layout_inline(
                     self.layout_cx,
                     self.font_cx,
                     style,
                     block.decorations,
                     items,
+                    &sizes,
                     content_width,
                 );
                 out_of_flow.extend(inline.out_of_flow.into_iter().map(|(block, x, y)| Pending {
@@ -150,6 +163,20 @@ impl BlockLayout<'_> {
                     x: content_x + x,
                     y: content_y + y,
                 }));
+                let mut atomics: Vec<Option<LaidAtomic>> = atomics.into_iter().map(Some).collect();
+                let mut placed = Vec::new();
+                for (index, x, y) in inline.atomics {
+                    let Some(mut atomic) = atomics[index].take() else {
+                        continue;
+                    };
+                    let (dx, dy) = (content_x + x, content_y + y);
+                    atomic.laid.fragment.translate(dx, dy);
+                    out_of_flow.extend(atomic.laid.out_of_flow.into_iter().map(|mut p| {
+                        p.translate(dx, dy);
+                        p
+                    }));
+                    placed.push(Fragment::Box(atomic.laid.fragment));
+                }
                 if let Some(mut text) = inline.text {
                     content_height = text.layout.height();
                     text.origin = (content_x, content_y);
@@ -165,6 +192,7 @@ impl BlockLayout<'_> {
                     children.push(fragment);
                     empty = false;
                 }
+                children.extend(placed);
             }
             Contents::Blocks(blocks) => {
                 let mut cursor = 0.0;
@@ -400,7 +428,9 @@ impl BlockLayout<'_> {
     pub(crate) fn intrinsic_widths(&mut self, block: &BlockBox) -> (f32, f32) {
         match &block.contents {
             Contents::Inline(items) => {
-                inline_content_widths(self.layout_cx, self.font_cx, &block.style, items)
+                let mut sizes = Vec::new();
+                self.atomic_contributions(items, &mut sizes);
+                inline_content_widths(self.layout_cx, self.font_cx, &block.style, items, &sizes)
             }
             Contents::Blocks(blocks) => {
                 let (mut min, mut max) = (0.0f32, 0.0f32);
@@ -410,6 +440,77 @@ impl BlockLayout<'_> {
                     max = max.max(child_max);
                 }
                 (min, max)
+            }
+        }
+    }
+
+    /// Lays out the atomic inlines in `items`, in tree order, in a line box
+    /// `cb_width` wide: each at its own width, or else shrunk to fit.
+    fn layout_atomics<'b, 'a>(
+        &mut self,
+        items: &'b [InlineItem<'a>],
+        cb_width: f32,
+        out: &mut Vec<LaidAtomic<'b, 'a>>,
+    ) {
+        for item in items {
+            match item {
+                InlineItem::Span { children, .. } => self.layout_atomics(children, cb_width, out),
+                InlineItem::Atomic(block) => {
+                    let style = &*block.style;
+                    let margin = |m: LengthPercentageAuto| m.resolve(cb_width).unwrap_or(0.0);
+                    let (ml, mr) = (margin(style.margin.left), margin(style.margin.right));
+                    let (mt, mb) = (margin(style.margin.top), margin(style.margin.bottom));
+                    let padding = resolve_edges(style, cb_width);
+                    let border = border_widths(style);
+                    let chrome = padding.left + padding.right + border.left + border.right;
+                    let width = match style.width.resolve(cb_width) {
+                        Some(width) => width.max(0.0),
+                        None => {
+                            let (min, max) = self.intrinsic_widths(block);
+                            max.min((cb_width - ml - mr - chrome).max(min))
+                        }
+                    };
+                    let mut laid = self.layout_sized(block, width, ml, cb_width, None, None);
+                    let fragment = &laid.fragment;
+                    // A box that clips its content has its baseline at its
+                    // bottom margin edge, as does one with no lines.
+                    let baseline = (!style.clips_overflow())
+                        .then(|| fragment.last_baseline())
+                        .flatten()
+                        .map(|baseline| mt + baseline);
+                    let size = AtomicSize {
+                        width: ml + fragment.border_rect.width + mr,
+                        height: mt + fragment.border_rect.height + mb,
+                        baseline,
+                        vertical_align: style.vertical_align,
+                    };
+                    laid.fragment.translate(ml, mt);
+                    for pending in &mut laid.out_of_flow {
+                        pending.translate(ml, mt);
+                    }
+                    out.push(LaidAtomic { laid, size });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The max-content contributions of the atomic inlines in `items`, as
+    /// sizes for measuring a line's content widths.
+    fn atomic_contributions(&mut self, items: &[InlineItem], out: &mut Vec<AtomicSize>) {
+        for item in items {
+            match item {
+                InlineItem::Span { children, .. } => self.atomic_contributions(children, out),
+                InlineItem::Atomic(block) => {
+                    let (_, max) = self.contribution(block);
+                    out.push(AtomicSize {
+                        width: max,
+                        height: 0.0,
+                        baseline: None,
+                        vertical_align: Default::default(),
+                    });
+                }
+                _ => {}
             }
         }
     }
@@ -486,9 +587,12 @@ impl BlockLayout<'_> {
 
 /// Whether a block box starts a new block formatting context (CSS 2.2
 /// § 9.4.1), so its children's margins don't collapse with its own:
-/// absolutely positioned boxes and boxes that clip their overflow.
+/// absolutely positioned boxes, inline-blocks, and boxes that clip their
+/// overflow.
 fn establishes_formatting_context(style: &ComputedStyle) -> bool {
-    style.position.is_out_of_flow() || style.clips_overflow()
+    style.position.is_out_of_flow()
+        || style.clips_overflow()
+        || style.display == prism_css::Display::InlineBlock
 }
 
 /// The widths of a box's borders.

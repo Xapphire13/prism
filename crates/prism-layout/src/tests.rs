@@ -773,3 +773,111 @@ fn clipping_boxes_keep_their_childrens_margins() {
     assert_eq!(laid.get("clip").border_rect.height, 25.0);
     assert_eq!(laid.get("child").border_rect.y, 10.0);
 }
+
+// Inline-blocks, vertical-align and text-indent.
+
+#[test]
+fn inline_blocks_sit_in_the_line() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; font-size: 16px } .ib { display: inline-block; width: 50px; height: 20px; margin: 0 5px }",
+            "<p id=p>ab<span class=ib id=one></span><span class=ib id=two></span>cd</p>",
+        ),
+        400.0,
+    );
+    let (one, two) = (laid.get("one").border_rect, laid.get("two").border_rect);
+    assert_eq!((one.width, one.height), (50.0, 20.0));
+    // Side by side, 5px margins apart on each side.
+    assert!(approx(two.x - one.right(), 10.0), "{one:?} {two:?}");
+    assert!(one.x > 10.0);
+    // An empty inline-block sits on the baseline with its bottom margin edge.
+    let baseline = laid.get("p").first_baseline().unwrap();
+    assert!(approx(one.bottom(), baseline), "{one:?} {baseline}");
+}
+
+#[test]
+fn inline_blocks_shrink_to_fit_and_wrap() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0 } .ib { display: inline-block; padding: 0 4px; border: 1px solid }",
+            "<p><span class=ib id=a>short</span> <span class=ib id=b>a much longer label that wraps</span></p>",
+        ),
+        150.0,
+    );
+    let (a, b) = (laid.get("a").border_rect, laid.get("b").border_rect);
+    assert!(a.width < 60.0, "{a:?}");
+    // The second is as wide as the line allows and starts a new line.
+    assert!(approx(b.width, 150.0), "{b:?}");
+    assert!(b.y > a.y, "{a:?} {b:?}");
+}
+
+#[test]
+fn inline_block_baselines_follow_their_last_line() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; font-size: 16px } #ib { display: inline-block; padding-bottom: 10px }",
+            "<p id=p>x<span id=ib>one<br>two</span></p>",
+        ),
+        400.0,
+    );
+    let ib = laid.get("ib");
+    let p_baseline = laid.get("p").last_baseline().unwrap();
+    assert!(approx(ib.last_baseline().unwrap(), p_baseline));
+}
+
+#[test]
+fn vertical_align_moves_inline_blocks() {
+    let html = |align: &str| {
+        page(
+            &format!(
+                "p {{ margin: 0; font-size: 16px; line-height: 20px }} \
+                 #big {{ display: inline-block; height: 60px; width: 10px }} \
+                 #ib {{ display: inline-block; height: 10px; width: 10px; vertical-align: {align} }}"
+            ),
+            "<p>x<span id=big></span><span id=ib></span></p>",
+        )
+    };
+    let top = Laid::new(&html("top"), 400.0);
+    let bottom = Laid::new(&html("bottom"), 400.0);
+    let middle = Laid::new(&html("middle"), 400.0);
+    let line_top = top.get("big").border_rect.y;
+    assert!(approx(top.get("ib").border_rect.y, line_top));
+    let ib_bottom = bottom.get("ib").border_rect;
+    assert!(ib_bottom.y > middle.get("ib").border_rect.y);
+    assert!(middle.get("ib").border_rect.y > top.get("ib").border_rect.y);
+}
+
+#[test]
+fn text_indent_moves_the_first_line() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; text-indent: 30px } #hide { text-indent: -10000px; overflow: hidden; display: inline-block; width: 40px }",
+            "<p id=p>indented<br>not</p><div><span id=hide>hidden</span></div>",
+        ),
+        400.0,
+    );
+    let text = laid.text("p");
+    let lines: Vec<_> = text.layout.lines().collect();
+    let first_x = lines[0].items().next().map(|item| match item {
+        parley::PositionedLayoutItem::GlyphRun(run) => run.offset(),
+        parley::PositionedLayoutItem::InlineBox(b) => b.x,
+    });
+    assert!(first_x.is_some_and(|x| approx(x, 30.0)), "{first_x:?}");
+    assert_eq!(laid.get("hide").border_rect.width, 40.0);
+}
+
+#[test]
+fn positioned_inline_blocks_contain_absolute_boxes() {
+    let laid = Laid::new(
+        &page(
+            "#ib { display: inline-block; position: relative; width: 100px; height: 30px; margin-left: 50px }
+             #abs { position: absolute; top: 5px; right: 5px; width: 10px; height: 10px }",
+            "<div><span id=ib><span id=abs></span></span></div>",
+        ),
+        400.0,
+    );
+    let ib = laid.get("ib").border_rect;
+    let abs = laid.get("abs").border_rect;
+    assert!(approx(abs.right(), ib.right() - 5.0), "{ib:?} {abs:?}");
+    assert!(approx(abs.y, ib.y + 5.0));
+}

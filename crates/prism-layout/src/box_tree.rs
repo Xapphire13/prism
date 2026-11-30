@@ -42,6 +42,9 @@ pub(crate) enum InlineItem<'a> {
     /// An absolutely positioned box, which takes no space in the line; it
     /// marks its static position.
     OutOfFlow(Box<BlockBox<'a>>),
+    /// An inline-level block, such as an inline-block, laid out as one unit
+    /// in the line.
+    Atomic(Box<BlockBox<'a>>),
 }
 
 /// A list item's marker.
@@ -131,6 +134,16 @@ impl<'a> Builder<'a> {
                                 marker,
                                 decorations,
                             ))));
+                        }
+                        Display::InlineBlock => {
+                            children.push(Child::Inline(InlineItem::Atomic(Box::new(self.block(
+                                child,
+                                Cow::Borrowed(child_style),
+                                None,
+                                // Decorations don't propagate into
+                                // inline-blocks.
+                                TextDecorations::NONE,
+                            )))));
                         }
                         Display::Inline if element.is_html("br") => {
                             children.push(Child::Inline(InlineItem::LineBreak(child_style)));
@@ -259,6 +272,14 @@ impl<'a> Builder<'a> {
                                 TextDecorations::NONE,
                             ))));
                         }
+                        Display::InlineBlock => {
+                            children.push(InlineItem::Atomic(Box::new(self.block(
+                                child,
+                                Cow::Borrowed(child_style),
+                                None,
+                                TextDecorations::NONE,
+                            ))));
+                        }
                         _ if element.is_html("br") => {
                             children.push(InlineItem::LineBreak(child_style))
                         }
@@ -296,11 +317,10 @@ impl<'a> Builder<'a> {
             if ancestor == top {
                 return false;
             }
-            if self
-                .styles
-                .get(ancestor)
-                .is_some_and(|s| s.display == Display::None || s.position.is_out_of_flow())
-            {
+            if self.styles.get(ancestor).is_some_and(|s| {
+                matches!(s.display, Display::None | Display::InlineBlock)
+                    || s.position.is_out_of_flow()
+            }) {
                 return true;
             }
             current = self.document.node(ancestor).parent();
@@ -315,7 +335,10 @@ fn is_collapsible_space(item: &InlineItem, white_space: WhiteSpace) -> bool {
         InlineItem::Text(text) => {
             white_space.collapses_spaces() && text.chars().all(char::is_whitespace)
         }
-        InlineItem::Span { .. } | InlineItem::LineBreak(_) | InlineItem::OutOfFlow(_) => false,
+        InlineItem::Span { .. }
+        | InlineItem::LineBreak(_)
+        | InlineItem::OutOfFlow(_)
+        | InlineItem::Atomic(_) => false,
     }
 }
 
