@@ -343,6 +343,7 @@ impl BlockLayout<'_> {
             opacity: style.opacity,
             visible: style.visibility.is_visible(),
             clip: style.clips_overflow().then_some(padding_rect),
+            background_layers: crate::fragment::BackgroundLayers::of(style),
             image: match &block.contents {
                 Contents::Replaced(replaced) => replaced.image.clone().map(Box::new),
                 _ => None,

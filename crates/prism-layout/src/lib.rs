@@ -14,8 +14,8 @@ mod inline;
 mod paint_order;
 
 pub use fragment::{
-    BoxFragment, Decoration, Fragment, InlineFragment, InlineRect, MarkerFragment, MarkerKind,
-    PageLayout, Rect, TextBrush, TextDecorations, TextFragment,
+    BackgroundLayers, BoxFragment, Decoration, Fragment, InlineFragment, InlineRect,
+    MarkerFragment, MarkerKind, PageLayout, Rect, TextBrush, TextDecorations, TextFragment,
 };
 pub use hit_test::HitResult;
 pub use paint_order::PaintStep;

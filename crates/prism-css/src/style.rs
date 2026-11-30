@@ -3,6 +3,7 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::Color;
+use crate::background::{BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize};
 use crate::custom::CustomProperties;
 use crate::values::BoxSizing;
 use crate::values::{
@@ -74,6 +75,12 @@ pub struct ComputedStyle {
     pub min_height: LengthPercentageAuto,
     /// `Auto` for no maximum (`none`).
     pub max_height: LengthPercentageAuto,
+    /// Each background layer's image, top layer first; the other
+    /// background lists repeat to match it.
+    pub background_image: Arc<[BackgroundImage]>,
+    pub background_position: Arc<[BackgroundPosition]>,
+    pub background_size: Arc<[BackgroundSize]>,
+    pub background_repeat: Arc<[BackgroundRepeat]>,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -119,6 +126,10 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     max_width: LengthPercentageAuto::Auto,
     min_height: LengthPercentageAuto::Auto,
     max_height: LengthPercentageAuto::Auto,
+    background_image: Arc::new([BackgroundImage::None]),
+    background_position: Arc::new([BackgroundPosition::default()]),
+    background_size: Arc::new([BackgroundSize::default()]),
+    background_repeat: Arc::new([BackgroundRepeat::default()]),
     custom_properties: CustomProperties::empty(),
 });
 
@@ -154,6 +165,38 @@ impl ComputedStyle {
     pub fn is_stacking_context(&self) -> bool {
         (self.position.is_positioned() && self.z_index.is_some()) || self.opacity < 1.0
     }
+}
+
+impl ComputedStyle {
+    /// The background layers, top first: each image with the position,
+    /// size and repeat that go with it.
+    pub fn background_layers(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &BackgroundImage,
+            BackgroundPosition,
+            BackgroundSize,
+            BackgroundRepeat,
+        ),
+    > {
+        self.background_image
+            .iter()
+            .enumerate()
+            .map(move |(i, image)| {
+                (
+                    image,
+                    nth(&self.background_position, i),
+                    nth(&self.background_size, i),
+                    nth(&self.background_repeat, i),
+                )
+            })
+    }
+}
+
+/// The `i`th entry of a layer list, which repeats to cover every layer.
+fn nth<T: Copy>(list: &[T], i: usize) -> T {
+    list[i % list.len()]
 }
 
 impl Default for ComputedStyle {

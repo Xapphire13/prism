@@ -5,6 +5,10 @@ use std::sync::Arc;
 
 use cssparser::{Parser, match_ignore_ascii_case};
 
+use crate::background::{
+    BackgroundRepeat, SpecifiedImage, SpecifiedPosition, SpecifiedSize, parse_image,
+    parse_position, parse_repeat, parse_shorthand, parse_size,
+};
 use crate::color::{SpecifiedColor, parse_color};
 use crate::custom::UnparsedValue;
 use crate::values::{
@@ -61,6 +65,10 @@ pub(crate) enum LonghandId {
     MaxWidth,
     MinHeight,
     MaxHeight,
+    BackgroundImage,
+    BackgroundPosition,
+    BackgroundSize,
+    BackgroundRepeat,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -68,7 +76,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 56;
+    pub(crate) const COUNT: usize = 60;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -132,6 +140,10 @@ impl LonghandId {
             Self::MaxWidth,
             Self::MinHeight,
             Self::MaxHeight,
+            Self::BackgroundImage,
+            Self::BackgroundPosition,
+            Self::BackgroundSize,
+            Self::BackgroundRepeat,
         ]
     };
 
@@ -177,6 +189,10 @@ impl LonghandId {
             Self::MaxWidth => 53,
             Self::MinHeight => 54,
             Self::MaxHeight => 55,
+            Self::BackgroundImage => 56,
+            Self::BackgroundPosition => 57,
+            Self::BackgroundSize => 58,
+            Self::BackgroundRepeat => 59,
         }
     }
 
@@ -241,6 +257,10 @@ pub(crate) enum SpecifiedValue {
     /// `word-spacing` or `letter-spacing`.
     Spacing(Length),
     BoxSizing(BoxSizing),
+    BackgroundImages(Arc<[SpecifiedImage]>),
+    BackgroundPositions(Arc<[SpecifiedPosition]>),
+    BackgroundSizes(Arc<[SpecifiedSize]>),
+    BackgroundRepeats(Arc<[BackgroundRepeat]>),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -271,7 +291,17 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         "display" => one(L::Display),
         "color" => one(L::Color),
         "background-color" => one(L::BackgroundColor),
-        "background" => one(L::BackgroundColor),
+        "background" => Some(vec![
+            L::BackgroundColor,
+            L::BackgroundImage,
+            L::BackgroundPosition,
+            L::BackgroundSize,
+            L::BackgroundRepeat,
+        ]),
+        "background-image" => one(L::BackgroundImage),
+        "background-position" => one(L::BackgroundPosition),
+        "background-size" | "-webkit-background-size" => one(L::BackgroundSize),
+        "background-repeat" => one(L::BackgroundRepeat),
         "width" => one(L::Width),
         "height" => one(L::Height),
         "font-size" => one(L::FontSize),
@@ -372,7 +402,7 @@ pub(crate) fn parse_property(name: &str, input: &mut Parser) -> Result<Longhands
             .collect());
     }
     let longhands = match name {
-        "background" => vec![(L::BackgroundColor, parse_background(input)?)],
+        "background" => parse_background(input)?,
         "list-style" => vec![(L::ListStyleType, parse_list_style(input)?)],
         "font" => parse_font(input)?,
         "text-decoration" => parse_text_decoration(input)?,
@@ -505,6 +535,10 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
         )?,
         L::WordSpacing | L::LetterSpacing => SpecifiedValue::Spacing(parse_spacing(input)?),
         L::BoxSizing => SpecifiedValue::BoxSizing(parse_keyword(input, box_sizing_keyword)?),
+        L::BackgroundImage => SpecifiedValue::BackgroundImages(list(input, parse_image)?),
+        L::BackgroundPosition => SpecifiedValue::BackgroundPositions(list(input, parse_position)?),
+        L::BackgroundSize => SpecifiedValue::BackgroundSizes(list(input, parse_size)?),
+        L::BackgroundRepeat => SpecifiedValue::BackgroundRepeats(list(input, parse_repeat)?),
         L::MinWidth | L::MinHeight | L::MaxWidth | L::MaxHeight => {
             // `auto` for minimums and `none` for maximums both mean no
             // limit; content-based keywords count as no limit too.
@@ -595,26 +629,38 @@ fn parse_border_side(input: &mut Parser) -> Result<[SpecifiedValue; 3], ()> {
     ])
 }
 
-/// The `background` shorthand, of which only the color is supported. Other
-/// layers' parts (images, positions, repeats) are skipped, and the color
-/// resets to transparent if none is given.
-fn parse_background(input: &mut Parser) -> Result<SpecifiedValue, ()> {
-    let mut color = None;
-    while !input.is_exhausted() {
-        if color.is_none()
-            && let Ok(c) =
-                input.try_parse(|i| parse_color(i).map_err(|()| i.new_error_for_next_token::<()>()))
-        {
-            color = Some(c);
-        } else {
-            // A comma means multiple layers; the color may only be in the last
-            // one, so keep scanning.
-            input.next().map_err(|_| ())?;
-        }
-    }
-    Ok(SpecifiedValue::Color(color.unwrap_or(
-        SpecifiedColor::Rgba(crate::Color::TRANSPARENT),
-    )))
+/// A comma-separated list of `parse`'s values, one per layer.
+fn list<T>(input: &mut Parser, parse: fn(&mut Parser) -> Result<T, ()>) -> Result<Arc<[T]>, ()> {
+    input
+        .parse_comma_separated(|i| parse(i).map_err(|()| cssparser::ParseError::<()>::custom(())))
+        .map(Into::into)
+        .map_err(|_| ())
+}
+
+/// The `background` shorthand: the color, and each layer's image,
+/// position, size and repeat. Parts left out reset to their initial values.
+fn parse_background(input: &mut Parser) -> Result<Longhands, ()> {
+    use LonghandId as L;
+    let (layers, color) = parse_shorthand(input)?;
+    Ok(vec![
+        (L::BackgroundColor, SpecifiedValue::Color(color)),
+        (
+            L::BackgroundImage,
+            SpecifiedValue::BackgroundImages(layers.iter().map(|l| l.image.clone()).collect()),
+        ),
+        (
+            L::BackgroundPosition,
+            SpecifiedValue::BackgroundPositions(layers.iter().map(|l| l.position).collect()),
+        ),
+        (
+            L::BackgroundSize,
+            SpecifiedValue::BackgroundSizes(layers.iter().map(|l| l.size).collect()),
+        ),
+        (
+            L::BackgroundRepeat,
+            SpecifiedValue::BackgroundRepeats(layers.iter().map(|l| l.repeat).collect()),
+        ),
+    ])
 }
 
 /// The `text-decoration` shorthand: `<line> || <style> || <color>`, plus a

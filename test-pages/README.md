@@ -23,6 +23,7 @@ cargo run -p prism -- test-pages/kitchen-sink.html
 | `inline-block.html` | `display: inline-block` in lines of text, shrink-to-fit, baselines, `vertical-align`, `text-indent` and `word-spacing`. Compare with another browser. |
 | `sizing.html` | `box-sizing`, `min-`/`max-width` and `-height`, `calc()` and `clamp()`. Green boxes fill red slots exactly. |
 | `images.html` | `<img>` with PNG and SVG: natural sizes, `width`/`height` attributes, aspect ratio, CSS sizes, block and positioned images, missing images. Images are in `images/`, drawn for these tests. |
+| `backgrounds.html` | `background-image` sprites, tiling, `background-size` (`cover`, `contain`, lengths), `background-position` keywords and edge offsets, the `background` shorthand, and `linear-gradient()`. Compare with another browser. |
 | `links.html` | Pointer interaction: `:hover`/`:active` on elements and ancestors, relative, absolute, fragment, nested and script links, and text decorations. Judge by hovering and clicking. |
 | `kitchen-sink.html` | A realistic article combining all of the above. |
 

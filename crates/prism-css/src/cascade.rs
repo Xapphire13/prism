@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock};
 use prism_dom::{Document, NodeData, NodeId};
 use selectors::parser::AncestorHashes;
 
+use crate::background::{BackgroundPosition, compute_image, compute_offset, compute_size};
 use crate::custom::{
     CustomDeclaration, CustomProperties, UnparsedValue, compute_custom_properties, substitute,
 };
@@ -21,6 +22,7 @@ use crate::values::{
     Overflow, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight,
     SpecifiedVerticalAlign, VerticalAlign,
 };
+use prism_dom::Url;
 
 static USER_AGENT: LazyLock<Stylesheet> =
     LazyLock::new(|| Stylesheet::parse(include_str!("user_agent.css")));
@@ -213,6 +215,7 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
     let mut ancestors: Vec<NodeId> = Vec::new();
     let mut styles = Styles::default();
     let mut root_font_size = ComputedStyle::initial().font_size;
+    let base_url = document.base_url();
 
     // Tree order visits parents before their children.
     for id in document.descendants(NodeId::DOCUMENT) {
@@ -250,7 +253,13 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
                 );
                 let parent = parent_index.map_or(ComputedStyle::initial(), |i| &styles.styles[i]);
                 let is_root = node.parent() == Some(NodeId::DOCUMENT);
-                let style = compute(&cascaded, parent, root_font_size, is_root);
+                let style = compute(
+                    &cascaded,
+                    parent,
+                    root_font_size,
+                    is_root,
+                    base_url.as_ref(),
+                );
                 if is_root {
                     root_font_size = style.font_size;
                 }
@@ -405,6 +414,7 @@ fn compute(
     parent: &ComputedStyle,
     root_font_size: f32,
     is_root: bool,
+    base_url: Option<&Url>,
 ) -> ComputedStyle {
     let mut style = parent.clone();
     style.custom_properties =
@@ -414,6 +424,7 @@ fn compute(
     let mut parsed: Vec<(*const UnparsedValue, Option<Longhands>)> = Vec::new();
     let context = Context {
         parent,
+        base_url,
         // While computing the root itself, rem refers to the initial size.
         root_font_size: if is_root {
             ComputedStyle::initial().font_size
@@ -490,6 +501,8 @@ fn compute(
 struct Context<'a> {
     parent: &'a ComputedStyle,
     root_font_size: f32,
+    /// What URLs in the document's style sheets are relative to.
+    base_url: Option<&'a Url>,
 }
 
 impl Context<'_> {
@@ -632,6 +645,30 @@ impl Context<'_> {
                 style.letter_spacing = self.length(style, *length);
             }
             (L::BoxSizing, SpecifiedValue::BoxSizing(sizing)) => style.box_sizing = *sizing,
+            (L::BackgroundImage, SpecifiedValue::BackgroundImages(images)) => {
+                let length = |l: Length| self.length(style, l);
+                style.background_image = images
+                    .iter()
+                    .map(|image| compute_image(image, self.base_url, style.color, &length))
+                    .collect();
+            }
+            (L::BackgroundPosition, SpecifiedValue::BackgroundPositions(positions)) => {
+                let length = |l: Length| self.length(style, l);
+                style.background_position = positions
+                    .iter()
+                    .map(|p| BackgroundPosition {
+                        x: compute_offset(p.x, &length),
+                        y: compute_offset(p.y, &length),
+                    })
+                    .collect();
+            }
+            (L::BackgroundSize, SpecifiedValue::BackgroundSizes(sizes)) => {
+                let length = |l: Length| self.length(style, l);
+                style.background_size = sizes.iter().map(|s| compute_size(*s, &length)).collect();
+            }
+            (L::BackgroundRepeat, SpecifiedValue::BackgroundRepeats(repeats)) => {
+                style.background_repeat = repeats.clone();
+            }
             (L::MinWidth, SpecifiedValue::Length(length)) => {
                 style.min_width = self.length_percentage_auto(style, *length);
             }
@@ -720,5 +757,9 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::MaxWidth => style.max_width = source.max_width,
         L::MinHeight => style.min_height = source.min_height,
         L::MaxHeight => style.max_height = source.max_height,
+        L::BackgroundImage => style.background_image = source.background_image.clone(),
+        L::BackgroundPosition => style.background_position = source.background_position.clone(),
+        L::BackgroundSize => style.background_size = source.background_size.clone(),
+        L::BackgroundRepeat => style.background_repeat = source.background_repeat.clone(),
     }
 }

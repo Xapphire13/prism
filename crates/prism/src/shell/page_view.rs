@@ -898,6 +898,18 @@ mod tests {
     }
 
     #[test]
+    fn backgrounds_page_draws_sprites_and_gradients() {
+        const SPRITE_BLUE: [u8; 3] = [0x15, 0x65, 0xc0];
+        let (pixels, ..) = render("backgrounds");
+        // The sprite's blue circle, and the first gradient's blue end.
+        assert!(
+            count(&pixels, SPRITE_BLUE) > 800,
+            "{}",
+            count(&pixels, SPRITE_BLUE)
+        );
+    }
+
+    #[test]
     fn renders_every_test_page() {
         for name in [
             "inheritance",

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backgrounds</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .row > div { display: inline-block; vertical-align: top; margin: 0 12px 12px 0; border: 1px solid #bbb; }
+  .label { font-size: 12px; color: #555; }
+  /* A sprite: 40×120, red, green, then a blue circle. */
+  .sprite { background-image: linear-gradient(transparent, transparent), url(images/sprite.svg);
+            background-repeat: no-repeat; width: 40px; height: 40px; }
+  .green { background-position: 0 -40px; }
+  .blue { background-position: 0 -80px; }
+  .tiled { width: 160px; height: 80px; background: url(images/checker.png) 0 0 / 20px 20px; }
+  .tiled-x { width: 160px; height: 80px; background: #fff3e0 url(images/badge.svg) repeat-x center / auto 30px; }
+  .centred { width: 160px; height: 80px; background: url(images/planet.png) no-repeat center / contain #e3f2fd; }
+  .cover { width: 160px; height: 80px; background: url(images/planet.png) no-repeat 50% 50% / cover; }
+  .corner { width: 160px; height: 80px; background: url(images/badge.svg) no-repeat right 8px bottom 8px #f3e5f5; }
+  .padded { width: 120px; height: 40px; padding: 10px; border: 6px dashed #888; background: url(images/sprite.svg) 0 -40px; }
+  .gradient { width: 160px; height: 80px; background: linear-gradient(to right, #1565c0, #e3f2fd); }
+  .gradient2 { width: 160px; height: 80px; background: linear-gradient(135deg, #2e7d32 0, #2e7d32 40%, #fff8e1 40%, #fff8e1 60%, #c62828 60%); }
+  .gradient3 { width: 160px; height: 80px; background: linear-gradient(red, transparent), linear-gradient(to right, #1565c0, #ffd54f); }
+</style>
+</head>
+<body>
+<h1>Backgrounds</h1>
+<p class="intro">Background images: sprites, tiling, sizing, positioning and linear gradients.</p>
+
+<section>
+  <h2>Sprites</h2>
+  <p>One 40×120 image, shown through 40×40 windows at three positions: red, green, then a blue circle.</p>
+  <div class="row">
+    <div class="sprite"></div><div class="sprite green"></div><div class="sprite blue" id="blue"></div>
+  </div>
+</section>
+
+<section>
+  <h2>Tiling, sizing and positioning</h2>
+  <div class="row">
+    <div><div class="tiled"></div><div class="label">checker tiled at 20px</div></div>
+    <div><div class="tiled-x"></div><div class="label">repeat-x, centred</div></div>
+    <div><div class="centred"></div><div class="label">contain, centred</div></div>
+    <div><div class="cover"></div><div class="label">cover, centred</div></div>
+    <div><div class="corner"></div><div class="label">right 8px bottom 8px</div></div>
+    <div><div class="padded"></div><div class="label">tiled under the border too</div></div>
+  </div>
+</section>
+
+<section>
+  <h2>Linear gradients</h2>
+  <div class="row">
+    <div><div class="gradient"></div><div class="label">to right</div></div>
+    <div><div class="gradient2"></div><div class="label">135deg, hard stops</div></div>
+    <div><div class="gradient3"></div><div class="label">two layers</div></div>
+  </div>
+</section>
+</body>
+</html>

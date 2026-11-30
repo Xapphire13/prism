@@ -5,16 +5,19 @@
 //! [`DisplayList::paint`] draws them into a [`vello::Scene`] at any
 //! offset and scale.
 
+mod background;
+
 use fernui_core::vello::kurbo::{Affine, BezPath, Cap, Circle, Line, Point, Stroke};
 use fernui_core::vello::peniko::{self, Fill};
 use fernui_core::vello::{self, Scene};
+use prism_css::BackgroundImage;
 use prism_css::{BorderSide, BorderStyle, Color, Edges, TextDecorationStyle};
 use prism_dom::Url;
 use prism_image::Image;
 use prism_layout::parley::{FontData, GlyphRun as ParleyGlyphRun, PositionedLayoutItem};
 use prism_layout::{
-    BoxFragment, Decoration, Layout, MarkerFragment, MarkerKind, PageLayout, PaintStep, Rect,
-    TextBrush, TextFragment,
+    BackgroundLayers, BoxFragment, Decoration, Layout, MarkerFragment, MarkerKind, PageLayout,
+    PaintStep, Rect, TextBrush, TextFragment,
 };
 use std::collections::HashMap;
 
@@ -59,6 +62,14 @@ pub enum DisplayItem {
     /// with this opacity.
     PushOpacity(f32),
     Pop,
+    /// A linear gradient filling `rect`, from `start` to `end`, with
+    /// stops at offsets from 0 to 1 along that line.
+    Gradient {
+        rect: Rect,
+        start: (f32, f32),
+        end: (f32, f32),
+        stops: Vec<(f32, Color)>,
+    },
     /// An image drawn across `rect`.
     Image {
         rect: Rect,
@@ -93,9 +104,10 @@ impl DisplayItem {
     /// A rectangle everything the item draws falls within, on the page.
     pub fn bounds(&self) -> Rect {
         match self {
-            Self::FillRect { rect, .. } | Self::Border { rect, .. } | Self::Image { rect, .. } => {
-                *rect
-            }
+            Self::FillRect { rect, .. }
+            | Self::Border { rect, .. }
+            | Self::Image { rect, .. }
+            | Self::Gradient { rect, .. } => *rect,
             Self::Glyphs(run) => run.bounds,
             // A double line's second line and a wavy line's swing reach
             // past the rect by a few thicknesses at most.
@@ -135,30 +147,25 @@ impl DisplayList {
             items: Vec::new(),
             canvas_background: layout.canvas_background,
         };
-        // Each image becomes one brush, so frames reuse its texture.
-        let mut brushes: HashMap<Url, Option<(Image, peniko::ImageBrush)>> = HashMap::new();
+        let mut brushes = Brushes {
+            images,
+            made: HashMap::new(),
+        };
         for step in layout.paint_order() {
             match step {
                 PaintStep::Box { fragment, .. } => {
-                    list.push_box(fragment);
+                    list.push_box(fragment, &mut brushes);
                     if let Some(url) = &fragment.image
                         && fragment.content_rect.width > 0.0
                         && fragment.content_rect.height > 0.0
+                        && let Some((image, brush)) = brushes.get(url)
                     {
-                        let entry = brushes.entry((**url).clone()).or_insert_with(|| {
-                            images(url).map(|image| {
-                                let brush = image_brush(&image);
-                                (image, brush)
-                            })
+                        let r = fragment.content_rect;
+                        let (x, y, width, height) = image.fit(r.x, r.y, r.width, r.height);
+                        list.items.push(DisplayItem::Image {
+                            rect: Rect::new(x, y, width, height),
+                            image: brush.clone(),
                         });
-                        if let Some((image, brush)) = entry {
-                            let r = fragment.content_rect;
-                            let (x, y, width, height) = image.fit(r.x, r.y, r.width, r.height);
-                            list.items.push(DisplayItem::Image {
-                                rect: Rect::new(x, y, width, height),
-                                image: brush.clone(),
-                            });
-                        }
                     }
                 }
                 PaintStep::Text { fragment, .. } => list.push_text(fragment),
@@ -172,12 +179,15 @@ impl DisplayList {
     }
 
     /// A box's background and borders; its content comes in later steps.
-    fn push_box(&mut self, fragment: &BoxFragment) {
+    fn push_box(&mut self, fragment: &BoxFragment, brushes: &mut Brushes) {
         if !fragment.background.is_transparent() {
             self.items.push(DisplayItem::FillRect {
                 rect: fragment.border_rect,
                 color: fragment.background,
             });
+        }
+        if let Some(layers) = &fragment.background_layers {
+            self.push_background_layers(fragment, layers, brushes);
         }
         if has_border(&fragment.border) {
             self.items.push(DisplayItem::Border {
@@ -186,6 +196,69 @@ impl DisplayList {
                 left: true,
                 right: true,
             });
+        }
+    }
+
+    /// Draws background image layers, bottom first, positioned in the
+    /// padding box and clipped to the border box.
+    fn push_background_layers(
+        &mut self,
+        fragment: &BoxFragment,
+        layers: &BackgroundLayers,
+        brushes: &mut Brushes,
+    ) {
+        let area = fragment.padding_rect;
+        let clip = fragment.border_rect;
+        let start = self.items.len();
+        for (image, position, size, repeat) in layers.layers().rev() {
+            match image {
+                BackgroundImage::None => {}
+                BackgroundImage::Url(url) => {
+                    let Some((image, brush)) = brushes.get(url) else {
+                        continue;
+                    };
+                    let natural = (image.natural_width, image.natural_height);
+                    let tile =
+                        background::tile_size(size, Some(natural), (area.width, area.height));
+                    for rect in background::tiles(area, clip, tile, position, repeat) {
+                        let (x, y, width, height) =
+                            image.fit(rect.x, rect.y, rect.width, rect.height);
+                        self.items.push(DisplayItem::Image {
+                            rect: Rect::new(x, y, width, height),
+                            image: brush.clone(),
+                        });
+                    }
+                }
+                BackgroundImage::LinearGradient(gradient) => {
+                    let tile = background::tile_size(size, None, (area.width, area.height));
+                    // An all-transparent gradient (a common trick) draws
+                    // nothing.
+                    if gradient
+                        .stops
+                        .iter()
+                        .all(|stop| stop.color.is_transparent())
+                    {
+                        continue;
+                    }
+                    for rect in background::tiles(area, clip, tile, position, repeat) {
+                        let line = background::gradient_line(gradient, rect);
+                        self.items.push(DisplayItem::Gradient {
+                            rect,
+                            start: line.start,
+                            end: line.end,
+                            stops: line.stops,
+                        });
+                    }
+                }
+            }
+        }
+        // Clip the layers to the border box only if they reach past it.
+        let reaches_out = self.items[start..]
+            .iter()
+            .any(|item| !contains(clip, item.bounds()));
+        if reaches_out {
+            self.items.insert(start, DisplayItem::PushClip(clip));
+            self.items.push(DisplayItem::Pop);
         }
     }
 
@@ -400,6 +473,27 @@ impl DisplayList {
                         * Affine::scale_non_uniform(scale_x, scale_y);
                     scene.draw_image(image, placed);
                 }
+                DisplayItem::Gradient {
+                    rect,
+                    start,
+                    end,
+                    stops,
+                } => {
+                    let point = |(x, y): (f32, f32)| Point::new(f64::from(x), f64::from(y));
+                    let stops: Vec<peniko::ColorStop> = stops
+                        .iter()
+                        .map(|&(offset, color)| peniko::ColorStop::from((offset, to_vello(color))))
+                        .collect();
+                    let gradient = peniko::Gradient::new_linear(point(*start), point(*end))
+                        .with_stops(stops.as_slice());
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        &gradient,
+                        None,
+                        &kurbo_rect(*rect),
+                    );
+                }
                 DisplayItem::PushClip(rect) => {
                     scene.push_clip_layer(Fill::NonZero, transform, &kurbo_rect(*rect));
                 }
@@ -447,6 +541,36 @@ impl DisplayList {
             }
         }
     }
+}
+
+/// The images a display list draws, each made into one brush, so frames
+/// reuse its texture.
+struct Brushes<'a> {
+    images: &'a dyn Fn(&Url) -> Option<Image>,
+    made: HashMap<Url, Option<(Image, peniko::ImageBrush)>>,
+}
+
+impl Brushes<'_> {
+    fn get(&mut self, url: &Url) -> Option<&(Image, peniko::ImageBrush)> {
+        let images = self.images;
+        self.made
+            .entry(url.clone())
+            .or_insert_with(|| {
+                images(url).map(|image| {
+                    let brush = image_brush(&image);
+                    (image, brush)
+                })
+            })
+            .as_ref()
+    }
+}
+
+/// Whether `outer` contains `inner`.
+fn contains(outer: Rect, inner: Rect) -> bool {
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.right() <= outer.right()
+        && inner.bottom() <= outer.bottom()
 }
 
 /// A brush drawing `image`, sharing its pixels.

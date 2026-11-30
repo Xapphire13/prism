@@ -43,7 +43,7 @@ impl Page {
         let styles = compute_styles(&document);
         Self {
             title: title(&document),
-            images: Arc::new(PageImages::new(image_urls(&document))),
+            images: Arc::new(PageImages::new(image_urls(&document, &styles))),
             document,
             styles,
             failed: false,
@@ -213,9 +213,15 @@ impl Drop for PageImages {
     }
 }
 
-/// The images `document` uses: its `<img>` sources, resolved, once each.
-fn image_urls(document: &Document) -> Vec<Url> {
+/// The images `document` uses: its `<img>` sources and the background
+/// images of elements that are shown, resolved, once each.
+fn image_urls(document: &Document, styles: &Styles) -> Vec<Url> {
     let mut urls: Vec<Url> = Vec::new();
+    let mut add = |url: Url| {
+        if !urls.contains(&url) {
+            urls.push(url);
+        }
+    };
     for id in document.descendants(NodeId::DOCUMENT) {
         let Some(element) = document.node(id).as_element() else {
             continue;
@@ -226,9 +232,17 @@ fn image_urls(document: &Document) -> Vec<Url> {
                 .map(str::trim)
                 .filter(|src| !src.is_empty())
                 .and_then(|src| document.resolve(src))
-            && !urls.contains(&url)
         {
-            urls.push(url);
+            add(url);
+        }
+        if let Some(style) = styles.get(id)
+            && style.display != prism_css::Display::None
+        {
+            for image in style.background_image.iter() {
+                if let Some(url) = image.url() {
+                    add(url.clone());
+                }
+            }
         }
     }
     urls

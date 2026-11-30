@@ -196,6 +196,57 @@ pub struct BoxFragment {
     pub clip: Option<Rect>,
     /// For an image: the image drawn across its content box.
     pub image: Option<Box<prism_dom::Url>>,
+    /// The background images, if it has any, drawn over its background
+    /// color.
+    pub background_layers: Option<Box<BackgroundLayers>>,
+}
+
+/// A box's background image layers, as its style gives them.
+#[derive(Clone, Debug)]
+pub struct BackgroundLayers {
+    pub images: std::sync::Arc<[prism_css::BackgroundImage]>,
+    pub positions: std::sync::Arc<[prism_css::BackgroundPosition]>,
+    pub sizes: std::sync::Arc<[prism_css::BackgroundSize]>,
+    pub repeats: std::sync::Arc<[prism_css::BackgroundRepeat]>,
+}
+
+impl BackgroundLayers {
+    /// The layers of `style`, or `None` if it has no background images.
+    pub fn of(style: &ComputedStyle) -> Option<Box<Self>> {
+        style
+            .background_image
+            .iter()
+            .any(|image| *image != prism_css::BackgroundImage::None)
+            .then(|| {
+                Box::new(Self {
+                    images: style.background_image.clone(),
+                    positions: style.background_position.clone(),
+                    sizes: style.background_size.clone(),
+                    repeats: style.background_repeat.clone(),
+                })
+            })
+    }
+
+    /// Each layer, top first: its image, position, size and repeat.
+    pub fn layers(
+        &self,
+    ) -> impl DoubleEndedIterator<
+        Item = (
+            &prism_css::BackgroundImage,
+            prism_css::BackgroundPosition,
+            prism_css::BackgroundSize,
+            prism_css::BackgroundRepeat,
+        ),
+    > {
+        self.images.iter().enumerate().map(move |(i, image)| {
+            (
+                image,
+                self.positions[i % self.positions.len()],
+                self.sizes[i % self.sizes.len()],
+                self.repeats[i % self.repeats.len()],
+            )
+        })
+    }
 }
 
 impl BoxFragment {

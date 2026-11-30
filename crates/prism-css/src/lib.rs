@@ -7,6 +7,7 @@
 //! page, such as which element is hovered, for `:hover` and `:active`, and
 //! [`compute_styles_for`] the [`Media`] it's shown on, for `@media`.
 
+mod background;
 mod calc;
 mod cascade;
 mod color;
@@ -19,6 +20,10 @@ mod style;
 mod stylesheet;
 mod values;
 
+pub use background::{
+    BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize, ColorStop,
+    GradientDirection, LinearGradient, Repeat,
+};
 pub use cascade::{
     Styles, compute_styles, compute_styles_for, compute_styles_with_state, user_agent_stylesheet,
 };

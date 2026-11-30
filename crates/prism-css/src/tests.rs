@@ -1338,3 +1338,159 @@ fn image_size_attributes_are_presentational_hints() {
     );
     assert_eq!(style_of(html, "c").height, px(12.0));
 }
+
+// Backgrounds.
+
+fn background_style(css: &str) -> ComputedStyle {
+    let mut document = Document::parse_html(&format!(
+        "<!DOCTYPE html><style>{css}</style><body><p id=t>x</p>"
+    ));
+    document.url = prism_dom::Url::parse("https://example.com/dir/page.html").ok();
+    let styles = compute_styles(&document);
+    styles[document.element_by_id("t").unwrap()].clone()
+}
+
+#[test]
+fn parses_background_images_and_resolves_urls() {
+    let style = background_style(
+        "#t { background-image: linear-gradient(transparent,transparent), url(img/sprite.svg) }",
+    );
+    assert_eq!(style.background_image.len(), 2);
+    assert!(matches!(
+        style.background_image[0],
+        BackgroundImage::LinearGradient(_)
+    ));
+    assert_eq!(
+        style.background_image[1].url().map(|u| u.as_str()),
+        Some("https://example.com/dir/img/sprite.svg")
+    );
+    let style = background_style(
+        "#t { background-image: url('/a b.png'); background-image: radial-gradient(red, blue) }",
+    );
+    // An unsupported image drops the declaration, leaving the one before.
+    assert_eq!(
+        style.background_image[0].url().map(|u| u.as_str()),
+        Some("https://example.com/a%20b.png")
+    );
+}
+
+#[test]
+fn parses_gradients() {
+    let style = background_style(
+        "#t { color: #00f; background-image: linear-gradient(to bottom right, red 10%, currentcolor) }",
+    );
+    let BackgroundImage::LinearGradient(gradient) = &style.background_image[0] else {
+        panic!("not a gradient");
+    };
+    assert_eq!(
+        gradient.direction,
+        GradientDirection::Corner {
+            right: true,
+            bottom: true
+        }
+    );
+    assert_eq!(
+        gradient.stops[0].position,
+        Some(LengthPercentage::Percent(0.1))
+    );
+    assert_eq!(gradient.stops[1].color, color("#00f").unwrap());
+    let style = background_style("#t { background-image: linear-gradient(0.25turn, red, blue) }");
+    let BackgroundImage::LinearGradient(gradient) = &style.background_image[0] else {
+        panic!("not a gradient");
+    };
+    assert_eq!(gradient.direction, GradientDirection::Angle(90.0));
+}
+
+#[test]
+fn parses_background_positions() {
+    let position = |value: &str| {
+        let style = background_style(&format!("#t {{ background-position: {value} }}"));
+        style.background_position[0]
+    };
+    let lp = |x: f32| LengthPercentage::Percent(x);
+    assert_eq!(
+        position("0 -126px"),
+        BackgroundPosition {
+            x: LengthPercentage::Px(0.0),
+            y: LengthPercentage::Px(-126.0)
+        }
+    );
+    assert_eq!(
+        position("center"),
+        BackgroundPosition {
+            x: lp(0.5),
+            y: lp(0.5)
+        }
+    );
+    assert_eq!(
+        position("top"),
+        BackgroundPosition {
+            x: lp(0.5),
+            y: lp(0.0)
+        }
+    );
+    assert_eq!(
+        position("bottom left"),
+        BackgroundPosition {
+            x: lp(0.0),
+            y: lp(1.0)
+        }
+    );
+    assert_eq!(
+        position("right 10px top 20%").x,
+        LengthPercentage::Calc {
+            px: -10.0,
+            percent: 1.0
+        }
+    );
+    assert_eq!(position("right 10px top 20%").y, lp(0.2));
+    assert_eq!(
+        position("25% 75%"),
+        BackgroundPosition {
+            x: lp(0.25),
+            y: lp(0.75)
+        }
+    );
+}
+
+#[test]
+fn background_shorthand_sets_every_layer_part() {
+    let style = background_style(
+        "#t { background-size: 3px; background: url(a.png) no-repeat 10px 20px / 30px auto, #fff }",
+    );
+    assert_eq!(style.background_color, Color::rgb(255, 255, 255));
+    assert_eq!(style.background_image.len(), 2);
+    assert_eq!(
+        style.background_repeat[0],
+        BackgroundRepeat {
+            x: Repeat::NoRepeat,
+            y: Repeat::NoRepeat
+        }
+    );
+    assert_eq!(
+        style.background_size[0],
+        BackgroundSize::Explicit {
+            width: px(30.0),
+            height: LengthPercentageAuto::Auto
+        }
+    );
+    // The second layer's parts reset.
+    assert_eq!(style.background_size[1], BackgroundSize::default());
+    let style = background_style("#t { background: red, blue }");
+    // A color in a layer other than the last makes the declaration invalid.
+    assert_eq!(style.background_color, Color::TRANSPARENT);
+    let style = background_style(
+        "#t { background-image: url(a.png); background: transparent; background-size: cover }",
+    );
+    assert_eq!(style.background_image[0], BackgroundImage::None);
+    assert_eq!(style.background_size[0], BackgroundSize::Cover);
+}
+
+#[test]
+fn background_layers_repeat_shorter_lists() {
+    let style = background_style(
+        "#t { background-image: url(a.png), url(b.png), url(c.png); background-repeat: repeat-x, no-repeat }",
+    );
+    let repeats: Vec<_> = style.background_layers().map(|(_, _, _, r)| r.x).collect();
+    assert_eq!(repeats, [Repeat::Repeat, Repeat::NoRepeat, Repeat::Repeat]);
+}
