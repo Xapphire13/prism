@@ -11,8 +11,8 @@ use fernui_core::vello::{self, Scene};
 use prism_css::{BorderSide, BorderStyle, Color, Edges, TextDecorationStyle};
 use prism_layout::parley::{FontData, GlyphRun as ParleyGlyphRun, PositionedLayoutItem};
 use prism_layout::{
-    BoxFragment, Decoration, Fragment, Layout, MarkerKind, PageLayout, Rect, TextBrush,
-    TextFragment,
+    BoxFragment, Decoration, Layout, MarkerFragment, MarkerKind, PageLayout, PaintStep, Rect,
+    TextBrush, TextFragment,
 };
 
 /// What to draw for a page, in paint order.
@@ -49,6 +49,13 @@ pub enum DisplayItem {
         color: Color,
         style: TextDecorationStyle,
     },
+    /// Clips what follows, until the matching [`DisplayItem::Pop`], to a
+    /// rectangle.
+    PushClip(Rect),
+    /// Composites what follows, until the matching [`DisplayItem::Pop`],
+    /// with this opacity.
+    PushOpacity(f32),
+    Pop,
     /// A circle in `rect`, filled, or outlined `stroke` px wide.
     Ellipse {
         rect: Rect,
@@ -84,6 +91,8 @@ impl DisplayItem {
             // past the rect by a few thicknesses at most.
             Self::TextDecoration { rect, .. } => outset(*rect, rect.height * 3.0),
             Self::Ellipse { rect, stroke, .. } => outset(*rect, stroke.unwrap_or(0.0)),
+            // Layers must always pair up, so they're never left out.
+            Self::PushClip(_) | Self::PushOpacity(_) | Self::Pop => Rect::new(-1e9, -1e9, 2e9, 2e9),
         }
     }
 }
@@ -110,12 +119,20 @@ impl DisplayList {
             items: Vec::new(),
             canvas_background: layout.canvas_background,
         };
-        if let Some(root) = &layout.root {
-            list.push_box(root);
+        for step in layout.paint_order() {
+            match step {
+                PaintStep::Box { fragment, .. } => list.push_box(fragment),
+                PaintStep::Text { fragment, .. } => list.push_text(fragment),
+                PaintStep::Marker(marker) => list.push_marker(marker),
+                PaintStep::PushClip(rect) => list.items.push(DisplayItem::PushClip(rect)),
+                PaintStep::PushOpacity(alpha) => list.items.push(DisplayItem::PushOpacity(alpha)),
+                PaintStep::Pop => list.items.push(DisplayItem::Pop),
+            }
         }
         list
     }
 
+    /// A box's background and borders; its content comes in later steps.
     fn push_box(&mut self, fragment: &BoxFragment) {
         if !fragment.background.is_transparent() {
             self.items.push(DisplayItem::FillRect {
@@ -131,11 +148,12 @@ impl DisplayList {
                 right: true,
             });
         }
-        for child in &fragment.children {
-            match child {
-                Fragment::Box(child) => self.push_box(child),
-                Fragment::Text(text) => self.push_text(text),
-                Fragment::Marker(marker) => match &marker.kind {
+    }
+
+    fn push_marker(&mut self, marker: &MarkerFragment) {
+        {
+            {
+                match &marker.kind {
                     MarkerKind::Disc(rect) | MarkerKind::Square(rect) => {
                         self.items
                             .push(if matches!(marker.kind, MarkerKind::Disc(_)) {
@@ -156,8 +174,10 @@ impl DisplayList {
                         color: marker.color,
                         stroke: Some((rect.width / 6.0).max(1.0)),
                     }),
-                    MarkerKind::Text { origin, layout } => self.push_glyphs(layout, *origin),
-                },
+                    MarkerKind::Text { origin, layout } => {
+                        self.push_glyphs(layout, *origin, |_| (0.0, 0.0))
+                    }
+                }
             }
         }
     }
@@ -181,19 +201,29 @@ impl DisplayList {
                 }
             }
         }
-        self.push_glyphs(&text.layout, text.origin);
+        self.push_glyphs(&text.layout, text.origin, |span| text.offset_of(span));
     }
 
     /// Pushes the glyphs of `layout`, placed at `(x, y)`, with their
     /// decorations: underlines and overlines below the glyphs, and
     /// line-throughs over them, as CSS paints them.
-    fn push_glyphs(&mut self, layout: &Layout<TextBrush>, (x, y): (f32, f32)) {
+    fn push_glyphs(
+        &mut self,
+        layout: &Layout<TextBrush>,
+        origin: (f32, f32),
+        offset_of: impl Fn(Option<u32>) -> (f32, f32),
+    ) {
         for line in layout.lines() {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
                     continue;
                 };
                 let brush = glyph_run.style().brush;
+                if brush.hidden {
+                    continue;
+                }
+                let (dx, dy) = offset_of(TextFragment::span_of(&brush));
+                let (x, y) = (origin.0 + dx, origin.1 + dy);
                 let lines = DecorationLines::of(&glyph_run, (x, y));
                 for (decoration, rect) in [
                     (brush.decorations.underline, lines.underline),
@@ -323,6 +353,17 @@ impl DisplayList {
                         .normalized_coords(&run.coords)
                         .draw(Fill::NonZero, run.glyphs.iter().copied());
                 }
+                DisplayItem::PushClip(rect) => {
+                    scene.push_clip_layer(Fill::NonZero, transform, &kurbo_rect(*rect));
+                }
+                DisplayItem::PushOpacity(alpha) => scene.push_layer(
+                    Fill::NonZero,
+                    peniko::Mix::Normal,
+                    *alpha,
+                    transform,
+                    &kurbo_rect(Rect::new(-1e7, -1e7, 2e7, 2e7)),
+                ),
+                DisplayItem::Pop => scene.pop_layer(),
                 DisplayItem::TextDecoration { rect, color, style } => {
                     paint_decoration(scene, transform, *rect, *color, *style);
                 }

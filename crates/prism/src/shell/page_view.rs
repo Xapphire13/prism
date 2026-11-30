@@ -449,9 +449,9 @@ impl Widget for PageCanvasWidget {
                     && page.styles.hold_for_media(&media);
             let restyled = (!unchanged).then(|| compute_styles_for(&page.document, &media, state));
             let styles = restyled.as_ref().unwrap_or(&page.styles);
-            let layout = self
-                .engine
-                .layout(&mut cx.font_cx, &page.document, styles, width);
+            let layout =
+                self.engine
+                    .layout(&mut cx.font_cx, &page.document, styles, width, media.height);
             self.rendered = Some(Rendered {
                 width,
                 height: layout.height,
@@ -738,6 +738,7 @@ pub fn page_snapshot(page: Rc<Page>, width: f64, appearance: Appearance) -> fern
             &page.document,
             &styles,
             width as f32,
+            media.height,
         )
         .height;
     let mut snapshot = fernui::Snapshot::new(

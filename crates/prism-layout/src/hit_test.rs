@@ -3,7 +3,8 @@
 use parley::{Cursor, PositionedLayoutItem};
 use prism_dom::NodeId;
 
-use crate::fragment::{BoxFragment, Fragment, PageLayout, TextFragment};
+use crate::fragment::{PageLayout, TextFragment};
+use crate::paint_order::PaintStep;
 
 /// What's under a point on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,33 +22,46 @@ impl PageLayout {
     /// What's under `(x, y)`, in page px: the deepest element there that
     /// is painted on top, or `None` if the point is outside every box.
     ///
-    /// Boxes aren't clipped, so content overflowing its box is still
-    /// found. List markers count as part of their list item.
+    /// Content overflowing its box is still found, unless the box clips it.
+    /// List markers count as part of their list item.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<HitResult> {
-        hit_box(self.root.as_ref()?, x, y, None)
-    }
-}
-
-/// The hit in `fragment` or its content, if any. `outer` is the nearest
-/// element around it, for anonymous boxes.
-fn hit_box(fragment: &BoxFragment, x: f32, y: f32, outer: Option<NodeId>) -> Option<HitResult> {
-    let node = fragment.node.or(outer);
-    // Later children paint over earlier ones.
-    for child in fragment.children.iter().rev() {
-        let hit = match child {
-            Fragment::Box(child) => hit_box(child, x, y, node),
-            Fragment::Text(text) => node.and_then(|node| hit_text(text, x, y, node)),
-            Fragment::Marker(_) => None,
-        };
-        if hit.is_some() {
-            return hit;
+        // The last thing painted under the point is on top.
+        let mut hit = None;
+        // Whether the point is inside each clip pushed, innermost last;
+        // opacity groups don't clip.
+        let mut inside: Vec<bool> = Vec::new();
+        for step in self.paint_order() {
+            let clipped = inside.last() == Some(&false);
+            match step {
+                PaintStep::PushClip(rect) => inside.push(!clipped && rect.contains(x, y)),
+                PaintStep::PushOpacity(_) => inside.push(!clipped),
+                PaintStep::Pop => {
+                    inside.pop();
+                }
+                _ if clipped => {}
+                PaintStep::Box { fragment, node } => {
+                    if let Some(node) = node
+                        && fragment.border_rect.contains(x, y)
+                    {
+                        hit = Some(HitResult {
+                            node,
+                            text_offset: None,
+                        });
+                    }
+                }
+                PaintStep::Text {
+                    fragment,
+                    container,
+                } => {
+                    if let Some(found) = container.and_then(|c| hit_text(fragment, x, y, c)) {
+                        hit = Some(found);
+                    }
+                }
+                PaintStep::Marker(_) => {}
+            }
         }
+        hit
     }
-    fragment.border_rect.contains(x, y).then_some(())?;
-    Some(HitResult {
-        node: node?,
-        text_offset: None,
-    })
 }
 
 /// The hit in an inline formatting context in `container`: the inline
@@ -58,16 +72,24 @@ fn hit_text(text: &TextFragment, x: f32, y: f32, container: NodeId) -> Option<Hi
     let span_node = |span: Option<usize>| span.map_or(container, |index| text.spans[index]);
     for line in text.layout.lines() {
         let metrics = line.metrics();
-        if ly < metrics.block_min_coord || ly >= metrics.block_max_coord {
-            continue;
-        }
         for item in line.items() {
             let (left, right, node) = match item {
-                PositionedLayoutItem::GlyphRun(run) => (
-                    run.offset(),
-                    run.offset() + run.advance(),
-                    span_node(run.style().brush.span.map(|s| s as usize)),
-                ),
+                PositionedLayoutItem::GlyphRun(run) => {
+                    let span = run.style().brush.span;
+                    // A relatively positioned span's text is drawn moved.
+                    let (dx, dy) = text.offset_of(span);
+                    let line_y = ly - dy;
+                    if line_y < metrics.block_min_coord || line_y >= metrics.block_max_coord {
+                        continue;
+                    }
+                    (
+                        run.offset() + dx,
+                        run.offset() + run.advance() + dx,
+                        span_node(span.map(|s| s as usize)),
+                    )
+                }
+                // An out-of-flow box's placeholder takes no space.
+                PositionedLayoutItem::InlineBox(edge) if edge.id >> 63 == 1 => continue,
                 // A span's padding, border and margin at its start or end.
                 PositionedLayoutItem::InlineBox(edge) => (
                     edge.x,

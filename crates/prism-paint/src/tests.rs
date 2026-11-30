@@ -8,7 +8,8 @@ use super::*;
 fn list(html: &str) -> DisplayList {
     let document = Document::parse_html(html);
     let styles = compute_styles(&document);
-    let layout = LayoutEngine::new().layout(&mut FontContext::new(), &document, &styles, 400.0);
+    let layout =
+        LayoutEngine::new().layout(&mut FontContext::new(), &document, &styles, 400.0, 600.0);
     DisplayList::build(&layout)
 }
 
@@ -28,6 +29,7 @@ fn boxes_paint_backgrounds_then_borders_then_text() {
             DisplayItem::Glyphs(_) => "glyphs",
             DisplayItem::Ellipse { .. } => "ellipse",
             DisplayItem::TextDecoration { .. } => "decoration",
+            DisplayItem::PushClip(_) | DisplayItem::PushOpacity(_) | DisplayItem::Pop => "layer",
         })
         .collect();
     assert_eq!(kinds, ["fill", "border", "glyphs", "ellipse", "glyphs"]);

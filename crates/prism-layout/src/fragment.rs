@@ -2,7 +2,7 @@
 //! hit-testing.
 
 use parley::Layout;
-use prism_css::{BorderSide, Color, ComputedStyle, Edges, TextDecorationStyle};
+use prism_css::{BorderSide, Color, ComputedStyle, Edges, Position, TextDecorationStyle};
 use prism_dom::NodeId;
 
 /// An axis-aligned rectangle in px, with y growing downwards.
@@ -67,6 +67,9 @@ pub struct TextBrush {
     /// The innermost inline element around this text, as an index into the
     /// laying out text fragment's spans, if any.
     pub(crate) span: Option<u32>,
+    /// Whether the text is `visibility: hidden`, so takes space but isn't
+    /// drawn.
+    pub hidden: bool,
 }
 
 /// The text decoration lines drawn across a run of text. CSS propagates
@@ -175,8 +178,22 @@ pub struct BoxFragment {
     /// Each side's border; widths match the gap between the border and
     /// padding rects.
     pub border: Edges<BorderSide>,
-    /// The box's content, in paint order.
+    /// The box's content, in tree order. Positioned boxes are painted in
+    /// their own layers, so use [`PageLayout::paint_order`] for the order
+    /// they're painted in.
     pub children: Vec<Fragment>,
+    /// How the box is positioned, which decides its layer.
+    pub position: Position,
+    /// `None` for `z-index: auto`.
+    pub z_index: Option<i32>,
+    /// From 0 to 1.
+    pub opacity: f32,
+    /// Whether the box's own background and borders are drawn
+    /// (`visibility`); its content may still be.
+    pub visible: bool,
+    /// The rectangle the box clips its content to (its padding box) if its
+    /// overflow is clipped.
+    pub clip: Option<Rect>,
 }
 
 impl BoxFragment {
@@ -185,9 +202,22 @@ impl BoxFragment {
         self.border_rect = self.border_rect.translate(dx, dy);
         self.padding_rect = self.padding_rect.translate(dx, dy);
         self.content_rect = self.content_rect.translate(dx, dy);
+        self.clip = self.clip.map(|clip| clip.translate(dx, dy));
         for child in &mut self.children {
             child.translate(dx, dy);
         }
+    }
+
+    /// Whether the box is painted in a layer of its own, after the in-flow
+    /// content around it: it's positioned, or makes a stacking context.
+    pub fn is_layered(&self) -> bool {
+        self.position.is_positioned() || self.makes_stacking_context()
+    }
+
+    /// Whether the box makes a stacking context, which its descendants are
+    /// painted within, whatever their `z-index`.
+    pub fn makes_stacking_context(&self) -> bool {
+        (self.position.is_positioned() && self.z_index.is_some()) || self.opacity < 1.0
     }
 
     /// The baseline of the first line of text in the box, if it has any.
@@ -234,6 +264,24 @@ pub struct TextFragment {
     pub inlines: Vec<InlineFragment>,
     /// The inline elements in the text, indexed by [`TextBrush`]'s span.
     pub(crate) spans: Vec<NodeId>,
+    /// How far each span's content is moved from where it's laid out, by
+    /// `position: relative` on it or the spans around it.
+    pub(crate) span_offsets: Vec<(f32, f32)>,
+}
+
+impl TextFragment {
+    /// How far the text of span `span` (`None` for the block's own text)
+    /// is drawn from where the layout puts it, for relatively positioned
+    /// inline elements.
+    pub fn offset_of(&self, span: Option<u32>) -> (f32, f32) {
+        span.and_then(|span| self.span_offsets.get(span as usize).copied())
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// The span index of a [`TextBrush`].
+    pub fn span_of(brush: &TextBrush) -> Option<u32> {
+        brush.span
+    }
 }
 
 /// The boxes an inline element (such as a `<span>` with a background)

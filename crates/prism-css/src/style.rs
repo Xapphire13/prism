@@ -6,8 +6,8 @@ use crate::Color;
 use crate::custom::CustomProperties;
 use crate::values::{
     BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
-    LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, TextAlign,
-    TextDecorationLine, TextDecorationStyle, WhiteSpace,
+    LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Overflow, Position,
+    TextAlign, TextDecorationLine, TextDecorationStyle, Visibility, WhiteSpace,
 };
 
 /// The computed values of every supported property for one element: what
@@ -45,6 +45,17 @@ pub struct ComputedStyle {
     pub text_decoration_color: Color,
     /// The pointer over this element. Inherited.
     pub cursor: Cursor,
+    pub position: Position,
+    /// `top`, `right`, `bottom` and `left`.
+    pub inset: Edges<LengthPercentageAuto>,
+    /// `None` for `auto`.
+    pub z_index: Option<i32>,
+    /// Inherited.
+    pub visibility: Visibility,
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
+    /// From 0 to 1.
+    pub opacity: f32,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -74,6 +85,13 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     text_decoration_style: TextDecorationStyle::Solid,
     text_decoration_color: Color::BLACK,
     cursor: Cursor::Auto,
+    position: Position::Static,
+    inset: Edges::all(LengthPercentageAuto::Auto),
+    z_index: None,
+    visibility: Visibility::Visible,
+    overflow_x: Overflow::Visible,
+    overflow_y: Overflow::Visible,
+    opacity: 1.0,
     custom_properties: CustomProperties::empty(),
 });
 
@@ -82,6 +100,32 @@ impl ComputedStyle {
     /// element inherits from.
     pub fn initial() -> &'static Self {
         &INITIAL
+    }
+}
+
+impl ComputedStyle {
+    /// The style of an anonymous box inside `parent`: its inherited
+    /// properties, and every other property initial.
+    pub fn inherited_from(parent: &Self) -> Self {
+        let mut style = Self::initial().clone();
+        for id in crate::properties::LonghandId::COMPUTE_ORDER {
+            if id.inherited() {
+                crate::cascade::copy_property(&mut style, parent, id);
+            }
+        }
+        style.custom_properties = parent.custom_properties.clone();
+        style
+    }
+
+    /// Whether the box clips its content to its padding box.
+    pub fn clips_overflow(&self) -> bool {
+        self.overflow_x.clips() || self.overflow_y.clips()
+    }
+
+    /// Whether the element makes a stacking context: a positioned element
+    /// with a `z-index`, or one that's translucent.
+    pub fn is_stacking_context(&self) -> bool {
+        (self.position.is_positioned() && self.z_index.is_some()) || self.opacity < 1.0
     }
 }
 

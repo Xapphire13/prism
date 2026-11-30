@@ -29,8 +29,8 @@ pub use style::ComputedStyle;
 pub use stylesheet::Stylesheet;
 pub use values::{
     BorderSide, BorderStyle, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight,
-    GenericFontFamily, LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Side,
-    TextAlign, TextDecorationLine, TextDecorationStyle, WhiteSpace,
+    GenericFontFamily, LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Overflow,
+    Position, Side, TextAlign, TextDecorationLine, TextDecorationStyle, Visibility, WhiteSpace,
 };
 
 #[cfg(test)]

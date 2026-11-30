@@ -11,7 +11,7 @@ use parley::{
 use prism_css::{BorderSide, ComputedStyle, Edges, GenericFontFamily, TextAlign, WhiteSpace};
 use prism_dom::NodeId;
 
-use crate::box_tree::InlineItem;
+use crate::box_tree::{BlockBox, InlineItem};
 use crate::fragment::{InlineFragment, InlineRect, Rect, TextBrush, TextDecorations, TextFragment};
 
 /// An inline element's box metrics, resolved to px.
@@ -23,14 +23,62 @@ struct Span {
     padding: Edges<f32>,
     margin_left: f32,
     margin_right: f32,
+    /// How far `position: relative` moves the span's content, not counting
+    /// the spans around it.
+    offset: (f32, f32),
+    /// `visibility: hidden`: the box takes space but isn't drawn.
+    hidden: bool,
 }
+
+/// The relative offset of a box with `style` from its insets, as CSS 2.2
+/// § 9.4.3 gives it: `left` wins over `right` and `top` over `bottom`.
+/// Percentages are of `cb_width` across, and of `cb_height` down if that's
+/// definite (else they count as `auto`).
+pub(crate) fn relative_offset(
+    style: &ComputedStyle,
+    cb_width: f32,
+    cb_height: Option<f32>,
+) -> (f32, f32) {
+    if style.position != prism_css::Position::Relative {
+        return (0.0, 0.0);
+    }
+    let inset = style.inset;
+    let x = match (inset.left.resolve(cb_width), inset.right.resolve(cb_width)) {
+        (Some(left), _) => left,
+        (None, Some(right)) => -right,
+        (None, None) => 0.0,
+    };
+    let vertical = |v: prism_css::LengthPercentageAuto| match v {
+        prism_css::LengthPercentageAuto::Percent(f) => cb_height.map(|h| f * h),
+        other => other.resolve(0.0),
+    };
+    let y = match (vertical(inset.top), vertical(inset.bottom)) {
+        (Some(top), _) => top,
+        (None, Some(bottom)) => -bottom,
+        (None, None) => 0.0,
+    };
+    (x, y)
+}
+
+/// An inline formatting context's lines, and where the out-of-flow boxes
+/// in it would have been: their static positions, relative to the text's
+/// top-left.
+pub(crate) struct InlineLayout<'b, 'a> {
+    pub text: Option<TextFragment>,
+    pub out_of_flow: Vec<(&'b BlockBox<'a>, f32, f32)>,
+}
+
+/// The bit marking an inline box as an out-of-flow box's placeholder,
+/// rather than a span's edge.
+const PLACEHOLDER: u64 = 1 << 63;
 
 impl Span {
     fn is_visible(&self) -> bool {
-        !self.style_background.is_transparent()
-            || prism_css::Side::ALL
-                .iter()
-                .any(|&side| self.border.get(side).width > 0.0)
+        !self.hidden
+            && (!self.style_background.is_transparent()
+                || prism_css::Side::ALL
+                    .iter()
+                    .any(|&side| self.border.get(side).width > 0.0))
     }
 
     fn start_width(&self) -> f32 {
@@ -45,21 +93,36 @@ impl Span {
 /// Lays out `items` in a block `width` wide whose style is `container`,
 /// with text drawn with the block's `decorations`. Returns `None` if
 /// there's nothing to show, such as only collapsed white space.
-pub(crate) fn layout_inline(
+pub(crate) fn layout_inline<'b, 'a>(
     layout_cx: &mut LayoutContext<TextBrush>,
     font_cx: &mut FontContext,
     container: &ComputedStyle,
     decorations: TextDecorations,
-    items: &[InlineItem],
+    items: &'b [InlineItem<'a>],
     width: f32,
-) -> Option<TextFragment> {
+) -> InlineLayout<'b, 'a> {
     let root = text_style(container, None, decorations);
     let mut builder = layout_cx.tree_builder(font_cx, 1.0, true, &root);
     let mut spans = Vec::new();
-    push_items(&mut builder, items, None, decorations, &mut spans, width);
+    let mut placeholders = Vec::new();
+    push_items(
+        &mut builder,
+        items,
+        None,
+        decorations,
+        &mut spans,
+        &mut placeholders,
+        width,
+    );
     let (mut layout, text) = builder.build();
     if text.is_empty() {
-        return None;
+        return InlineLayout {
+            text: None,
+            out_of_flow: placeholders
+                .into_iter()
+                .map(|block| (block, 0.0, 0.0))
+                .collect(),
+        };
     }
     layout.set_alignment(
         match container.text_align {
@@ -71,13 +134,35 @@ pub(crate) fn layout_inline(
         AlignmentOptions::default(),
     );
     layout.break_all_lines(Some(width));
-    let inlines = inline_fragments(&layout, &spans);
-    Some(TextFragment {
-        origin: (0.0, 0.0),
-        layout,
-        inlines,
-        spans: spans.iter().map(|span| span.node).collect(),
-    })
+    // Each span's offset, with those of the spans around it.
+    let mut span_offsets: Vec<(f32, f32)> = Vec::with_capacity(spans.len());
+    for span in &spans {
+        let outer = span.parent.map_or((0.0, 0.0), |p| span_offsets[p]);
+        span_offsets.push((outer.0 + span.offset.0, outer.1 + span.offset.1));
+    }
+    let inlines = inline_fragments(&layout, &spans, &span_offsets);
+    let mut out_of_flow = Vec::with_capacity(placeholders.len());
+    for line in layout.lines() {
+        let top = line.metrics().block_min_coord;
+        for item in line.items() {
+            if let PositionedLayoutItem::InlineBox(placeholder) = item
+                && placeholder.id & PLACEHOLDER != 0
+            {
+                let index = (placeholder.id & !PLACEHOLDER) as usize;
+                out_of_flow.push((placeholders[index], placeholder.x, top));
+            }
+        }
+    }
+    InlineLayout {
+        text: Some(TextFragment {
+            origin: (0.0, 0.0),
+            layout,
+            inlines,
+            spans: spans.iter().map(|span| span.node).collect(),
+            span_offsets,
+        }),
+        out_of_flow,
+    }
 }
 
 /// Lays out one line of `text` in `style`, unwrapped, e.g. for a list
@@ -107,17 +192,24 @@ fn edge_id(index: usize, end: bool) -> u64 {
 
 /// Pushes `items` inside span `parent` (or the block, if `None`), whose
 /// text is drawn with `decorations`.
-fn push_items(
+fn push_items<'b, 'a>(
     builder: &mut TreeBuilder<TextBrush>,
-    items: &[InlineItem],
+    items: &'b [InlineItem<'a>],
     parent: Option<usize>,
     decorations: TextDecorations,
     spans: &mut Vec<Span>,
+    placeholders: &mut Vec<&'b BlockBox<'a>>,
     containing_width: f32,
 ) {
     for item in items {
         match item {
             InlineItem::Text(text) => builder.push_text(text),
+            InlineItem::OutOfFlow(block) => {
+                let mut placeholder = edge_box(PLACEHOLDER | placeholders.len() as u64, 0.0);
+                placeholder.kind = InlineBoxKind::InFlow;
+                builder.push_inline_box(placeholder);
+                placeholders.push(block);
+            }
             InlineItem::LineBreak(style) => {
                 builder.push_style_span(TextStyle {
                     white_space_collapse: WhiteSpaceCollapse::Preserve,
@@ -149,6 +241,8 @@ fn push_items(
                     },
                     margin_left: margin(style.margin.left),
                     margin_right: margin(style.margin.right),
+                    offset: relative_offset(style, containing_width, None),
+                    hidden: !style.visibility.is_visible(),
                 });
                 builder.push_style_span(text_style(style, Some(index as u32), *span_decorations));
                 let start = spans[index].start_width();
@@ -161,6 +255,7 @@ fn push_items(
                     Some(index),
                     *span_decorations,
                     spans,
+                    placeholders,
                     containing_width,
                 );
                 let end = spans[index].end_width();
@@ -229,6 +324,7 @@ fn text_style(
             color: style.color,
             decorations,
             span,
+            hidden: !style.visibility.is_visible(),
         },
         line_height: match style.line_height {
             prism_css::LineHeight::Normal => LineHeight::MetricsRelative(1.0),
@@ -254,7 +350,11 @@ struct LineExtent {
 }
 
 /// The boxes of inline elements that draw something, one per line.
-fn inline_fragments(layout: &Layout<TextBrush>, spans: &[Span]) -> Vec<InlineFragment> {
+fn inline_fragments(
+    layout: &Layout<TextBrush>,
+    spans: &[Span],
+    offsets: &[(f32, f32)],
+) -> Vec<InlineFragment> {
     if !spans.iter().any(Span::is_visible) {
         return Vec::new();
     }
@@ -291,6 +391,7 @@ fn inline_fragments(layout: &Layout<TextBrush>, spans: &[Span]) -> Vec<InlineFra
                         extend(&mut extents, index, left, right, Some(vertical));
                     }
                 }
+                PositionedLayoutItem::InlineBox(edge) if edge.id & PLACEHOLDER != 0 => {}
                 PositionedLayoutItem::InlineBox(edge) => {
                     let index = (edge.id >> 1) as usize;
                     let end = edge.id & 1 == 1;
@@ -325,8 +426,9 @@ fn inline_fragments(layout: &Layout<TextBrush>, spans: &[Span]) -> Vec<InlineFra
             let right = extent.end_edge.unwrap_or(extent.right);
             let top = top - span.padding.top - span.border.top.width;
             let bottom = bottom + span.padding.bottom + span.border.bottom.width;
+            let (dx, dy) = offsets[index];
             fragment.rects.push(InlineRect {
-                rect: Rect::new(left, top, (right - left).max(0.0), bottom - top),
+                rect: Rect::new(left, top, (right - left).max(0.0), bottom - top).translate(dx, dy),
                 first: fragment.rects.is_empty(),
                 last: false,
             });
@@ -363,4 +465,34 @@ fn extend(
     extent.right = extent.right.max(right);
     extent.top = extent.top.min(top);
     extent.bottom = extent.bottom.max(bottom);
+}
+
+/// The min-content and max-content widths of `items` in a block whose
+/// style is `container`: the narrowest it can be without overflowing, and
+/// the width it takes without breaking lines.
+pub(crate) fn inline_content_widths(
+    layout_cx: &mut LayoutContext<TextBrush>,
+    font_cx: &mut FontContext,
+    container: &ComputedStyle,
+    items: &[InlineItem],
+) -> (f32, f32) {
+    let root = text_style(container, None, TextDecorations::NONE);
+    let mut builder = layout_cx.tree_builder(font_cx, 1.0, true, &root);
+    let mut spans = Vec::new();
+    let mut placeholders = Vec::new();
+    push_items(
+        &mut builder,
+        items,
+        None,
+        TextDecorations::NONE,
+        &mut spans,
+        &mut placeholders,
+        0.0,
+    );
+    let (layout, text) = builder.build();
+    if text.is_empty() {
+        return (0.0, 0.0);
+    }
+    let widths = layout.calculate_content_widths();
+    (widths.min, widths.max)
 }

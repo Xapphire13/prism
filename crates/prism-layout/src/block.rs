@@ -1,12 +1,13 @@
-//! Block layout in normal flow: widths from the containing block, heights
-//! from content, and margin collapsing.
+//! Block layout in normal flow (widths from the containing block, heights
+//! from content, and margin collapsing), relative offsets, and absolutely
+//! positioned boxes.
 
 use parley::{FontContext, LayoutContext};
-use prism_css::{ComputedStyle, Edges, LengthPercentageAuto, Side};
+use prism_css::{ComputedStyle, Edges, LengthPercentageAuto, Position, Side};
 
 use crate::box_tree::{BlockBox, Contents, Marker};
 use crate::fragment::{BoxFragment, Fragment, MarkerFragment, MarkerKind, Rect, TextBrush};
-use crate::inline::{layout_inline, layout_line};
+use crate::inline::{inline_content_widths, layout_inline, layout_line, relative_offset};
 
 /// Adjoining vertical margins, which collapse to the largest positive one
 /// plus the most negative one.
@@ -37,9 +38,25 @@ impl CollapsedMargin {
     }
 }
 
+/// An absolutely positioned box waiting for its containing block to be
+/// laid out, with its static position: where its margin box's top-left
+/// would have been in normal flow.
+pub(crate) struct Pending<'b, 'a> {
+    pub block: &'b BlockBox<'a>,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Pending<'_, '_> {
+    fn translate(&mut self, dx: f32, dy: f32) {
+        self.x += dx;
+        self.y += dy;
+    }
+}
+
 /// A laid-out block, with its border box at (0, 0) until its parent
 /// places it.
-pub(crate) struct LaidOut {
+pub(crate) struct LaidOut<'b, 'a> {
     pub fragment: BoxFragment,
     pub margin_left: f32,
     /// The top margin, collapsed with any first children's that adjoin it.
@@ -49,6 +66,9 @@ pub(crate) struct LaidOut {
     /// Whether the box is empty and its top and bottom margins adjoin, so
     /// margins collapse through it.
     pub collapses_through: bool,
+    /// Absolutely positioned descendants whose containing block is further
+    /// out, with static positions relative to this box's border box.
+    pub out_of_flow: Vec<Pending<'b, 'a>>,
 }
 
 pub(crate) struct BlockLayout<'a> {
@@ -57,31 +77,44 @@ pub(crate) struct BlockLayout<'a> {
 }
 
 impl BlockLayout<'_> {
-    /// Lays out `block` in a containing block `cb_width` wide, and
-    /// `cb_height` tall if that's definite.
-    pub(crate) fn layout(
+    /// Lays out the in-flow `block` in a containing block `cb_width` wide,
+    /// and `cb_height` tall if that's definite.
+    pub(crate) fn layout<'b, 'a>(
         &mut self,
-        block: &BlockBox,
+        block: &'b BlockBox<'a>,
         cb_width: f32,
         cb_height: Option<f32>,
-    ) -> LaidOut {
+    ) -> LaidOut<'b, 'a> {
         let style = &*block.style;
         let padding = resolve_edges(style, cb_width);
-        let border = Edges {
-            top: style.border.top.width,
-            right: style.border.right.width,
-            bottom: style.border.bottom.width,
-            left: style.border.left.width,
-        };
+        let border = border_widths(style);
         let (margin_left, content_width) = horizontal(style, cb_width, padding, border);
+        self.layout_sized(block, content_width, margin_left, cb_width, cb_height, None)
+    }
+
+    /// Lays out `block` with a content box `content_width` wide, in a
+    /// containing block `cb_width` wide and maybe `cb_height` tall. Its
+    /// height is `height` if given, else its own or its content's.
+    fn layout_sized<'b, 'a>(
+        &mut self,
+        block: &'b BlockBox<'a>,
+        content_width: f32,
+        margin_left: f32,
+        cb_width: f32,
+        cb_height: Option<f32>,
+        height: Option<f32>,
+    ) -> LaidOut<'b, 'a> {
+        let style = &*block.style;
+        let padding = resolve_edges(style, cb_width);
+        let border = border_widths(style);
         let margin_vertical = |m: LengthPercentageAuto| m.resolve(cb_width).unwrap_or(0.0);
         let own_top = margin_vertical(style.margin.top);
         let own_bottom = margin_vertical(style.margin.bottom);
-        let explicit_height = match style.height {
+        let explicit_height = height.or(match style.height {
             LengthPercentageAuto::Auto => None,
             LengthPercentageAuto::Px(px) => Some(px.max(0.0)),
             LengthPercentageAuto::Percent(fraction) => cb_height.map(|h| (fraction * h).max(0.0)),
-        };
+        });
 
         let content_x = border.left + padding.left;
         let content_y = border.top + padding.top;
@@ -94,18 +127,25 @@ impl BlockLayout<'_> {
         let mut content_height;
         let mut margin_bottom = CollapsedMargin::new(own_bottom);
         let mut empty = true;
+        let mut out_of_flow = Vec::new();
 
         match &block.contents {
             Contents::Inline(items) => {
                 content_height = 0.0;
-                if let Some(mut text) = layout_inline(
+                let inline = layout_inline(
                     self.layout_cx,
                     self.font_cx,
                     style,
                     block.decorations,
                     items,
                     content_width,
-                ) {
+                );
+                out_of_flow.extend(inline.out_of_flow.into_iter().map(|(block, x, y)| Pending {
+                    block,
+                    x: content_x + x,
+                    y: content_y + y,
+                }));
+                if let Some(mut text) = inline.text {
                     content_height = text.layout.height();
                     text.origin = (content_x, content_y);
                     let mut fragment = Fragment::Text(Box::new(text));
@@ -128,6 +168,19 @@ impl BlockLayout<'_> {
                 // children's top margins still adjoin this box's.
                 let mut at_top = top_adjoins;
                 for child in blocks {
+                    if child.is_out_of_flow() {
+                        let y = if at_top {
+                            0.0
+                        } else {
+                            cursor + pending.resolve()
+                        };
+                        out_of_flow.push(Pending {
+                            block: child,
+                            x: content_x,
+                            y: content_y + y,
+                        });
+                        continue;
+                    }
                     let mut laid = self.layout(child, content_width, explicit_height);
                     let y = if laid.collapses_through {
                         if at_top {
@@ -149,8 +202,12 @@ impl BlockLayout<'_> {
                         pending = laid.margin_bottom;
                         empty = false;
                     }
-                    laid.fragment
-                        .translate(content_x + laid.margin_left, content_y + y);
+                    let (dx, dy) = (content_x + laid.margin_left, content_y + y);
+                    laid.fragment.translate(dx, dy);
+                    out_of_flow.extend(laid.out_of_flow.into_iter().map(|mut p| {
+                        p.translate(dx, dy);
+                        p
+                    }));
                     children.push(Fragment::Box(laid.fragment));
                 }
                 if bottom_adjoins && !empty {
@@ -198,10 +255,35 @@ impl BlockLayout<'_> {
             background: style.background_color,
             border: style.border,
             children,
+            position: style.position,
+            z_index: style.z_index,
+            opacity: style.opacity,
+            visible: style.visibility.is_visible(),
+            clip: style.clips_overflow().then_some(padding_rect),
         };
         if let Some(marker) = &block.marker {
             let marker = self.marker(marker, style, &fragment);
             fragment.children.insert(0, Fragment::Marker(marker));
+        }
+        // A positioned box is the containing block of the absolutely
+        // positioned boxes inside it; fixed ones wait for the viewport.
+        if style.position.is_positioned() {
+            let (inside, outside): (Vec<_>, Vec<_>) = out_of_flow
+                .into_iter()
+                .partition(|p| p.block.style.position != Position::Fixed);
+            out_of_flow = outside;
+            for pending in inside {
+                let (laid, fixed) = self.layout_absolute(pending, padding_rect);
+                fragment.children.push(Fragment::Box(laid));
+                out_of_flow.extend(fixed);
+            }
+        }
+        let (dx, dy) = relative_offset(style, cb_width, cb_height);
+        if (dx, dy) != (0.0, 0.0) {
+            fragment.translate(dx, dy);
+            for pending in &mut out_of_flow {
+                pending.translate(dx, dy);
+            }
         }
         LaidOut {
             fragment,
@@ -209,7 +291,152 @@ impl BlockLayout<'_> {
             margin_top,
             margin_bottom,
             collapses_through,
+            out_of_flow,
         }
+    }
+
+    /// Lays out the absolutely positioned `pending` against the containing
+    /// block `cb`, a padding box in the coordinates its static position is
+    /// in, as CSS 2.2 §§ 10.3.7 and 10.6.4 say. Returns its fragment, placed,
+    /// and the fixed boxes inside it, which wait for the viewport.
+    pub(crate) fn layout_absolute<'b, 'a>(
+        &mut self,
+        pending: Pending<'b, 'a>,
+        cb: Rect,
+    ) -> (BoxFragment, Vec<Pending<'b, 'a>>) {
+        let block = pending.block;
+        let style = &*block.style;
+        let padding = resolve_edges(style, cb.width);
+        let border = border_widths(style);
+        let chrome_x = padding.left + padding.right + border.left + border.right;
+        let chrome_y = padding.top + padding.bottom + border.top + border.bottom;
+        let margin = |m: LengthPercentageAuto| m.resolve(cb.width);
+        let (margin_left, margin_right) = (margin(style.margin.left), margin(style.margin.right));
+        let (margin_top, margin_bottom) = (margin(style.margin.top), margin(style.margin.bottom));
+        let inset_x = |v: LengthPercentageAuto| v.resolve(cb.width);
+        let inset_y = |v: LengthPercentageAuto| v.resolve(cb.height);
+        let (left, right) = (inset_x(style.inset.left), inset_x(style.inset.right));
+        let (top, bottom) = (inset_y(style.inset.top), inset_y(style.inset.bottom));
+        let static_left = pending.x - cb.x;
+        let static_top = pending.y - cb.y;
+
+        // Across.
+        let width = style.width.resolve(cb.width).map(|w| w.max(0.0));
+        let (ml, mr) = (margin_left.unwrap_or(0.0), margin_right.unwrap_or(0.0));
+        let (left, width) = match width {
+            None => {
+                let mut shrink_to_fit = |available: f32| {
+                    let (min, max) = self.intrinsic_widths(block);
+                    max.min(available.max(min))
+                };
+                match (left, right) {
+                    (None, None) => {
+                        let available = cb.width - static_left - ml - mr - chrome_x;
+                        (static_left, shrink_to_fit(available))
+                    }
+                    (None, Some(right)) => {
+                        let width = shrink_to_fit(cb.width - right - ml - mr - chrome_x);
+                        (cb.width - right - width - chrome_x - ml - mr, width)
+                    }
+                    (Some(left), None) => {
+                        (left, shrink_to_fit(cb.width - left - ml - mr - chrome_x))
+                    }
+                    (Some(left), Some(right)) => (
+                        left,
+                        (cb.width - left - right - ml - mr - chrome_x).max(0.0),
+                    ),
+                }
+            }
+            Some(width) => match (left, right) {
+                (None, None) => (static_left, width),
+                (None, Some(right)) => (cb.width - right - width - chrome_x - ml - mr, width),
+                (Some(left), _) => (left, width),
+            },
+        };
+        // Auto margins share what's left when both insets and the width are
+        // set.
+        let ml = match (
+            margin_left,
+            margin_right,
+            style.inset.left,
+            style.inset.right,
+        ) {
+            (None, None, l, r)
+                if !l.is_auto() && !r.is_auto() && style.width.resolve(cb.width).is_some() =>
+            {
+                let remaining = cb.width - left - right.unwrap_or(0.0) - width - chrome_x;
+                (remaining / 2.0).max(0.0)
+            }
+            (None, Some(mr), l, r)
+                if !l.is_auto() && !r.is_auto() && style.width.resolve(cb.width).is_some() =>
+            {
+                cb.width - left - right.unwrap_or(0.0) - width - chrome_x - mr
+            }
+            _ => ml,
+        };
+
+        // Down: with both insets set and no height, the box fills between.
+        let (mt, mb) = (margin_top.unwrap_or(0.0), margin_bottom.unwrap_or(0.0));
+        let stretch = match (top, bottom, style.height.resolve(cb.height)) {
+            (Some(top), Some(bottom), None) => {
+                Some((cb.height - top - bottom - mt - mb - chrome_y).max(0.0))
+            }
+            _ => None,
+        };
+        let mut laid = self.layout_sized(block, width, 0.0, cb.width, Some(cb.height), stretch);
+        let height = laid.fragment.border_rect.height;
+        let top = match (top, bottom) {
+            (Some(top), _) => top,
+            (None, Some(bottom)) => cb.height - bottom - height - mt - mb,
+            (None, None) => static_top,
+        };
+        let (dx, dy) = (cb.x + left + ml, cb.y + top + mt);
+        laid.fragment.translate(dx, dy);
+        for pending in &mut laid.out_of_flow {
+            pending.translate(dx, dy);
+        }
+        (laid.fragment, laid.out_of_flow)
+    }
+
+    /// The min-content and max-content widths of `block`'s content box.
+    pub(crate) fn intrinsic_widths(&mut self, block: &BlockBox) -> (f32, f32) {
+        match &block.contents {
+            Contents::Inline(items) => {
+                inline_content_widths(self.layout_cx, self.font_cx, &block.style, items)
+            }
+            Contents::Blocks(blocks) => {
+                let (mut min, mut max) = (0.0f32, 0.0f32);
+                for child in blocks.iter().filter(|child| !child.is_out_of_flow()) {
+                    let (child_min, child_max) = self.contribution(child);
+                    min = min.max(child_min);
+                    max = max.max(child_max);
+                }
+                (min, max)
+            }
+        }
+    }
+
+    /// What `block` adds to its container's min-content and max-content
+    /// widths: its margin box at its own widths. Percentages count as zero.
+    fn contribution(&mut self, block: &BlockBox) -> (f32, f32) {
+        let style = &*block.style;
+        let fixed = |m: LengthPercentageAuto| match m {
+            LengthPercentageAuto::Px(px) => px,
+            _ => 0.0,
+        };
+        let padding = resolve_edges(style, 0.0);
+        let border = border_widths(style);
+        let outer = fixed(style.margin.left)
+            + fixed(style.margin.right)
+            + padding.left
+            + padding.right
+            + border.left
+            + border.right;
+        let (min, max) = match style.width {
+            LengthPercentageAuto::Px(width) => (width, width),
+            _ => self.intrinsic_widths(block),
+        };
+        (min + outer, max + outer)
     }
 
     /// A list item's marker, outside its content box on the first line.
@@ -256,6 +483,16 @@ impl BlockLayout<'_> {
             color: style.color,
             kind,
         }
+    }
+}
+
+/// The widths of a box's borders.
+fn border_widths(style: &ComputedStyle) -> Edges<f32> {
+    Edges {
+        top: style.border.top.width,
+        right: style.border.right.width,
+        bottom: style.border.bottom.width,
+        left: style.border.left.width,
     }
 }
 

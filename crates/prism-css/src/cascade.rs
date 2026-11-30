@@ -17,8 +17,8 @@ use crate::selector::{ElementState, Matcher, StateTested, ancestor_hashes};
 use crate::style::ComputedStyle;
 use crate::stylesheet::{DeclarationBlock, StyleRule, Stylesheet, parse_declarations};
 use crate::values::{
-    Length, LengthPercentage, LengthPercentageAuto, LineHeight, MEDIUM_BORDER_WIDTH,
-    SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight,
+    Display, Length, LengthPercentage, LengthPercentageAuto, LineHeight, MEDIUM_BORDER_WIDTH,
+    Overflow, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight,
 };
 
 static USER_AGENT: LazyLock<Stylesheet> =
@@ -404,6 +404,22 @@ fn compute(
             Some(value) => context.apply(&mut style, id, value),
         }
     }
+    // A box can't scroll on one axis only: if either axis is hidden,
+    // scroll or auto, visible on the other becomes auto, and clip hidden.
+    let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
+    if scrolls(style.overflow_x) != scrolls(style.overflow_y) {
+        for overflow in [&mut style.overflow_x, &mut style.overflow_y] {
+            *overflow = match *overflow {
+                Overflow::Visible => Overflow::Auto,
+                Overflow::Clip => Overflow::Hidden,
+                other => other,
+            };
+        }
+    }
+    // Absolutely positioned boxes are blocks.
+    if style.position.is_out_of_flow() && style.display == Display::Inline {
+        style.display = Display::Block;
+    }
     // A border with no style takes no space.
     for side in crate::Side::ALL {
         let border = style.border.get_mut(side);
@@ -514,6 +530,15 @@ impl Context<'_> {
                 style.text_decoration_color = color.resolve(style.color);
             }
             (L::Cursor, SpecifiedValue::Cursor(cursor)) => style.cursor = *cursor,
+            (L::Position, SpecifiedValue::Position(position)) => style.position = *position,
+            (L::Inset(side), SpecifiedValue::Length(length)) => {
+                *style.inset.get_mut(side) = self.length_percentage_auto(style, *length);
+            }
+            (L::ZIndex, SpecifiedValue::ZIndex(z)) => style.z_index = *z,
+            (L::Visibility, SpecifiedValue::Visibility(v)) => style.visibility = *v,
+            (L::OverflowX, SpecifiedValue::Overflow(o)) => style.overflow_x = *o,
+            (L::OverflowY, SpecifiedValue::Overflow(o)) => style.overflow_y = *o,
+            (L::Opacity, SpecifiedValue::Opacity(o)) => style.opacity = *o,
             (id, value) => unreachable!("{value:?} isn't a value of {id:?}"),
         }
     }
@@ -545,7 +570,7 @@ fn set_initial(style: &mut ComputedStyle, id: LonghandId) {
 }
 
 /// Copies the value of `id` from `source` to `style`.
-fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, id: LonghandId) {
+pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, id: LonghandId) {
     use LonghandId as L;
     match id {
         L::Display => style.display = source.display,
@@ -570,5 +595,12 @@ fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, id: Longhand
         L::TextDecorationStyle => style.text_decoration_style = source.text_decoration_style,
         L::TextDecorationColor => style.text_decoration_color = source.text_decoration_color,
         L::Cursor => style.cursor = source.cursor,
+        L::Position => style.position = source.position,
+        L::Inset(side) => *style.inset.get_mut(side) = *source.inset.get(side),
+        L::ZIndex => style.z_index = source.z_index,
+        L::Visibility => style.visibility = source.visibility,
+        L::OverflowX => style.overflow_x = source.overflow_x,
+        L::OverflowY => style.overflow_y = source.overflow_y,
+        L::Opacity => style.opacity = source.opacity,
     }
 }

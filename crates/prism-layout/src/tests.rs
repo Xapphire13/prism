@@ -20,8 +20,9 @@ impl Laid {
     fn new(html: &str, width: f32) -> Self {
         let document = Document::parse_html(html);
         let styles = compute_styles(&document);
-        let layout = FONTS
-            .with_borrow_mut(|fonts| LayoutEngine::new().layout(fonts, &document, &styles, width));
+        let layout = FONTS.with_borrow_mut(|fonts| {
+            LayoutEngine::new().layout(fonts, &document, &styles, width, 600.0)
+        });
         Self { document, layout }
     }
 

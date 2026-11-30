@@ -119,7 +119,7 @@ fn a_large_page_stays_fast_at_every_stage() {
     let mut font_cx = FontContext::new();
     let mut engine = LayoutEngine::new();
     let layout = stage("layout", ms(500), || {
-        engine.layout(&mut font_cx, &document, &styles, 1000.0)
+        engine.layout(&mut font_cx, &document, &styles, 1000.0, 800.0)
     });
     println!("{:>14}: {:.0} px", "height", layout.height);
     assert!(layout.height > 20_000.0);

@@ -8,13 +8,14 @@ use cssparser::{Parser, match_ignore_ascii_case};
 use crate::color::{SpecifiedColor, parse_color};
 use crate::custom::UnparsedValue;
 use crate::values::{
-    BorderStyle, Cursor, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType, Side,
-    SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight, TextAlign,
-    TextDecorationLine, TextDecorationStyle, WhiteSpace, border_style_keyword, display_keyword,
-    font_style_keyword, list_style_type_keyword, parse_border_width, parse_cursor,
-    parse_font_family, parse_font_size, parse_font_weight, parse_keyword, parse_length,
-    parse_line_height, parse_text_decoration_line, text_align_keyword,
-    text_decoration_style_keyword, white_space_keyword,
+    BorderStyle, Cursor, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType,
+    Overflow, Position, Side, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength,
+    SpecifiedLineHeight, TextAlign, TextDecorationLine, TextDecorationStyle, Visibility,
+    WhiteSpace, border_style_keyword, display_keyword, font_style_keyword, list_style_type_keyword,
+    overflow_keyword, parse_border_width, parse_cursor, parse_font_family, parse_font_size,
+    parse_font_weight, parse_keyword, parse_length, parse_line_height, parse_opacity,
+    parse_text_decoration_line, parse_z_index, position_keyword, text_align_keyword,
+    text_decoration_style_keyword, visibility_keyword, white_space_keyword,
 };
 
 /// A supported longhand property.
@@ -42,6 +43,13 @@ pub(crate) enum LonghandId {
     TextDecorationStyle,
     TextDecorationColor,
     Cursor,
+    Position,
+    Inset(Side),
+    ZIndex,
+    Visibility,
+    OverflowX,
+    OverflowY,
+    Opacity,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -49,7 +57,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 37;
+    pub(crate) const COUNT: usize = 47;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -94,6 +102,16 @@ impl LonghandId {
             Self::BorderColor(Right),
             Self::BorderColor(Bottom),
             Self::BorderColor(Left),
+            Self::Position,
+            Self::Inset(Top),
+            Self::Inset(Right),
+            Self::Inset(Bottom),
+            Self::Inset(Left),
+            Self::ZIndex,
+            Self::Visibility,
+            Self::OverflowX,
+            Self::OverflowY,
+            Self::Opacity,
         ]
     };
 
@@ -123,6 +141,13 @@ impl LonghandId {
             Self::TextDecorationStyle => 34,
             Self::TextDecorationColor => 35,
             Self::Cursor => 36,
+            Self::Position => 37,
+            Self::Inset(s) => 38 + side(s),
+            Self::ZIndex => 42,
+            Self::Visibility => 43,
+            Self::OverflowX => 44,
+            Self::OverflowY => 45,
+            Self::Opacity => 46,
         }
     }
 
@@ -140,6 +165,7 @@ impl LonghandId {
                 | Self::WhiteSpace
                 | Self::ListStyleType
                 | Self::Cursor
+                | Self::Visibility
         )
     }
 }
@@ -174,6 +200,11 @@ pub(crate) enum SpecifiedValue {
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
     Cursor(Cursor),
+    Position(Position),
+    ZIndex(Option<i32>),
+    Visibility(Visibility),
+    Overflow(Overflow),
+    Opacity(f32),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -224,6 +255,18 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
             L::TextDecorationColor,
         ]),
         "cursor" => one(L::Cursor),
+        "position" => one(L::Position),
+        "top" => one(L::Inset(Side::Top)),
+        "right" => one(L::Inset(Side::Right)),
+        "bottom" => one(L::Inset(Side::Bottom)),
+        "left" => one(L::Inset(Side::Left)),
+        "inset" => Some(sides(L::Inset).to_vec()),
+        "z-index" => one(L::ZIndex),
+        "visibility" => one(L::Visibility),
+        "overflow" => Some(vec![L::OverflowX, L::OverflowY]),
+        "overflow-x" => one(L::OverflowX),
+        "overflow-y" => one(L::OverflowY),
+        "opacity" => one(L::Opacity),
         "font" => Some(vec![
             L::FontStyle,
             L::FontWeight,
@@ -288,7 +331,20 @@ pub(crate) fn parse_property(name: &str, input: &mut Parser) -> Result<Longhands
         "list-style" => vec![(L::ListStyleType, parse_list_style(input)?)],
         "font" => parse_font(input)?,
         "text-decoration" => parse_text_decoration(input)?,
-        "margin" | "padding" | "border-width" | "border-style" | "border-color" => {
+        "overflow" => {
+            let x = parse_keyword(input, overflow_keyword)?;
+            let y = input
+                .try_parse(|i| {
+                    parse_keyword(i, overflow_keyword)
+                        .map_err(|()| i.new_error_for_next_token::<()>())
+                })
+                .unwrap_or(x);
+            vec![
+                (L::OverflowX, SpecifiedValue::Overflow(x)),
+                (L::OverflowY, SpecifiedValue::Overflow(y)),
+            ]
+        }
+        "margin" | "padding" | "border-width" | "border-style" | "border-color" | "inset" => {
             let longhand = ids[0];
             let values = parse_four_sides(input, |i| parse_longhand(longhand, i))?;
             ids.into_iter().zip(values).collect()
@@ -378,6 +434,21 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
             text_decoration_style_keyword,
         )?),
         L::Cursor => SpecifiedValue::Cursor(parse_cursor(input)?),
+        L::Position => SpecifiedValue::Position(parse_keyword(input, position_keyword)?),
+        L::Inset(_) => length(
+            input,
+            LengthRules {
+                percent: true,
+                auto: true,
+                negative: true,
+            },
+        )?,
+        L::ZIndex => SpecifiedValue::ZIndex(parse_z_index(input)?),
+        L::Visibility => SpecifiedValue::Visibility(parse_keyword(input, visibility_keyword)?),
+        L::OverflowX | L::OverflowY => {
+            SpecifiedValue::Overflow(parse_keyword(input, overflow_keyword)?)
+        }
+        L::Opacity => SpecifiedValue::Opacity(parse_opacity(input)?),
     })
 }
 

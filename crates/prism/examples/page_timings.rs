@@ -69,10 +69,10 @@ fn main() {
     let mut font_cx = FontContext::new();
     let mut engine = LayoutEngine::new();
     let layout = time("layout (cold)", || {
-        engine.layout(&mut font_cx, &document, &styles, width)
+        engine.layout(&mut font_cx, &document, &styles, width, 800.0)
     });
     time("layout (warm)", || {
-        engine.layout(&mut font_cx, &document, &styles, width)
+        engine.layout(&mut font_cx, &document, &styles, width, 800.0)
     });
     println!("{:>16}: {:.0} px", "height", layout.height);
     let list = time("display list", || DisplayList::build(&layout));

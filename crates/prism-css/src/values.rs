@@ -122,6 +122,72 @@ pub enum Display {
     None,
 }
 
+/// How an element is positioned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Position {
+    #[default]
+    Static,
+    /// In flow, then offset by its insets.
+    Relative,
+    /// Out of flow, placed against its nearest positioned ancestor.
+    Absolute,
+    /// Out of flow, placed against the viewport.
+    Fixed,
+    /// Laid out as `relative` without offsets: sticking while scrolling
+    /// isn't supported.
+    Sticky,
+}
+
+impl Position {
+    /// Whether the element is positioned: anything but `static`. Positioned
+    /// elements are the containing blocks of absolutely positioned
+    /// descendants, and are painted in their own layer.
+    pub fn is_positioned(self) -> bool {
+        self != Self::Static
+    }
+
+    /// Whether the element is taken out of normal flow.
+    pub fn is_out_of_flow(self) -> bool {
+        matches!(self, Self::Absolute | Self::Fixed)
+    }
+}
+
+/// Whether an element's box is drawn. Inherited, and a descendant can be
+/// visible inside a hidden ancestor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Visibility {
+    #[default]
+    Visible,
+    Hidden,
+    /// Like `hidden`, outside tables.
+    Collapse,
+}
+
+impl Visibility {
+    pub fn is_visible(self) -> bool {
+        self == Self::Visible
+    }
+}
+
+/// What happens to content that overflows a box on one axis. Scrolling
+/// boxes aren't supported: `scroll` and `auto` clip like `hidden`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Overflow {
+    #[default]
+    Visible,
+    Hidden,
+    Clip,
+    Scroll,
+    Auto,
+}
+
+impl Overflow {
+    /// Whether content beyond the box's padding box is clipped.
+    pub fn clips(self) -> bool {
+        self != Self::Visible
+    }
+}
+
 /// A border's line style.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BorderStyle {
@@ -535,6 +601,55 @@ pub(crate) fn parse_keyword<T>(
 ) -> Result<T, ()> {
     let name = input.expect_ident().map_err(|_| ())?;
     f(&name.to_ascii_lowercase()).ok_or(())
+}
+
+pub(crate) fn position_keyword(name: &str) -> Option<Position> {
+    Some(match name {
+        "static" => Position::Static,
+        "relative" => Position::Relative,
+        "absolute" => Position::Absolute,
+        "fixed" => Position::Fixed,
+        "sticky" | "-webkit-sticky" => Position::Sticky,
+        _ => return None,
+    })
+}
+
+pub(crate) fn visibility_keyword(name: &str) -> Option<Visibility> {
+    Some(match name {
+        "visible" => Visibility::Visible,
+        "hidden" => Visibility::Hidden,
+        "collapse" => Visibility::Collapse,
+        _ => return None,
+    })
+}
+
+pub(crate) fn overflow_keyword(name: &str) -> Option<Overflow> {
+    Some(match name {
+        "visible" => Overflow::Visible,
+        "hidden" => Overflow::Hidden,
+        "clip" => Overflow::Clip,
+        "scroll" => Overflow::Scroll,
+        "auto" | "overlay" => Overflow::Auto,
+        _ => return None,
+    })
+}
+
+/// `z-index`: `auto` or an integer.
+pub(crate) fn parse_z_index(input: &mut Parser) -> Result<Option<i32>, ()> {
+    if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+        return Ok(None);
+    }
+    input.expect_integer().map(Some).map_err(|_| ())
+}
+
+/// `opacity`: a number or percentage, clamped to 0 to 1.
+pub(crate) fn parse_opacity(input: &mut Parser) -> Result<f32, ()> {
+    let value = match *input.next().map_err(|_| ())? {
+        Token::Number { value, .. } => value,
+        Token::Percentage { unit_value, .. } => unit_value,
+        _ => return Err(()),
+    };
+    Ok(value.clamp(0.0, 1.0))
 }
 
 pub(crate) fn display_keyword(name: &str) -> Option<Display> {

@@ -1136,3 +1136,67 @@ fn supports_rules_apply_when_supported() {
     assert_eq!(style.padding.top, LengthPercentage::Px(0.0));
     assert_eq!(style.padding.left, LengthPercentage::Px(0.0));
 }
+
+// Positioning, visibility, overflow and opacity.
+
+#[test]
+fn parses_position_and_insets() {
+    let style = style_with(
+        "#t { position: absolute; top: 10px; right: 5%; inset-inline: 0; left: -2em; z-index: 3 }",
+        "<span id=t style='font-size: 10px'>x</span>",
+    );
+    assert_eq!(style.position, Position::Absolute);
+    assert_eq!(style.inset.top, px(10.0));
+    assert_eq!(style.inset.right, LengthPercentageAuto::Percent(0.05));
+    assert_eq!(style.inset.bottom, LengthPercentageAuto::Auto);
+    assert_eq!(style.inset.left, px(-20.0));
+    assert_eq!(style.z_index, Some(3));
+    // Absolutely positioned boxes are blocks.
+    assert_eq!(style.display, Display::Block);
+    let style = style_with(
+        "#t { inset: 1px 2px; z-index: auto; z-index: 1.5 }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.inset.right, px(2.0));
+    assert_eq!(style.inset.bottom, px(1.0));
+    assert_eq!(style.z_index, None);
+    assert_eq!(style.position, Position::Static);
+}
+
+#[test]
+fn visibility_inherits_and_overflow_pairs() {
+    let style = style_with(
+        "div { visibility: hidden; opacity: 50% } #t { overflow: hidden visible }",
+        "<div><p id=t>x</p></div>",
+    );
+    assert_eq!(style.visibility, Visibility::Hidden);
+    assert_eq!(style.opacity, 1.0);
+    // Visible can't pair with a clipping value.
+    assert_eq!(style.overflow_x, Overflow::Hidden);
+    assert_eq!(style.overflow_y, Overflow::Auto);
+    assert!(style.clips_overflow());
+    let style = style_with("#t { overflow-y: clip; opacity: 2 }", "<p id=t>x</p>");
+    assert_eq!(
+        (style.overflow_x, style.overflow_y, style.opacity),
+        (Overflow::Visible, Overflow::Clip, 1.0)
+    );
+    let style = style_with(
+        "#t { overflow-x: clip; overflow-y: scroll }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.overflow_x, Overflow::Hidden);
+}
+
+#[test]
+fn anonymous_styles_inherit_only_inherited_properties() {
+    let parent = style_with(
+        "#t { color: red; position: relative; overflow: hidden; visibility: hidden; margin: 3px }",
+        "<p id=t>x</p>",
+    );
+    let anonymous = ComputedStyle::inherited_from(&parent);
+    assert_eq!(anonymous.color, parent.color);
+    assert_eq!(anonymous.visibility, Visibility::Hidden);
+    assert_eq!(anonymous.position, Position::Static);
+    assert_eq!(anonymous.overflow_x, Overflow::Visible);
+    assert_eq!(anonymous.margin.top, px(0.0));
+}

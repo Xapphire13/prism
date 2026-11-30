@@ -3,10 +3,7 @@
 
 use std::borrow::Cow;
 
-use prism_css::{
-    BorderSide, ComputedStyle, Display, Edges, LengthPercentage, LengthPercentageAuto,
-    ListStyleType, Styles, WhiteSpace,
-};
+use prism_css::{ComputedStyle, Display, ListStyleType, Styles, WhiteSpace};
 use prism_dom::{Document, NodeData, NodeId};
 
 use crate::fragment::TextDecorations;
@@ -42,6 +39,9 @@ pub(crate) enum InlineItem<'a> {
     },
     /// A `<br>`.
     LineBreak(&'a ComputedStyle),
+    /// An absolutely positioned box, which takes no space in the line; it
+    /// marks its static position.
+    OutOfFlow(Box<BlockBox<'a>>),
 }
 
 /// A list item's marker.
@@ -75,6 +75,13 @@ enum Child<'a> {
     Inline(InlineItem<'a>),
 }
 
+impl BlockBox<'_> {
+    /// Whether the box is out of normal flow: absolutely positioned.
+    pub(crate) fn is_out_of_flow(&self) -> bool {
+        self.style.position.is_out_of_flow()
+    }
+}
+
 impl<'a> Builder<'a> {
     /// The box for `node`, inside blocks decorated with `outer`.
     fn block(
@@ -96,6 +103,17 @@ impl<'a> Builder<'a> {
                     };
                     match child_style.display {
                         Display::None => {}
+                        _ if child_style.position.is_out_of_flow() => {
+                            let block = self.block(
+                                child,
+                                Cow::Borrowed(child_style),
+                                None,
+                                // Decorations don't propagate to out-of-flow
+                                // descendants.
+                                TextDecorations::NONE,
+                            );
+                            children.push(Child::Inline(InlineItem::OutOfFlow(Box::new(block))));
+                        }
                         Display::Block => {
                             children.push(Child::Block(Box::new(self.block(
                                 child,
@@ -140,19 +158,27 @@ impl<'a> Builder<'a> {
             }
         }
 
-        let contents = if children.iter().all(|c| matches!(c, Child::Inline(_))) {
-            Contents::Inline(
-                children
-                    .into_iter()
-                    .filter_map(|c| match c {
-                        Child::Inline(item) => Some(item),
-                        Child::Block(_) => None,
-                    })
-                    .collect(),
-            )
-        } else {
-            self.wrap_inline_runs(children, &style, decorations)
-        };
+        let only_out_of_flow = children.iter().all(|c| match c {
+            Child::Inline(item) => {
+                matches!(item, InlineItem::OutOfFlow(_))
+                    || is_collapsible_space(item, style.white_space)
+            }
+            Child::Block(_) => false,
+        });
+        let contents =
+            if children.iter().all(|c| matches!(c, Child::Inline(_))) && !only_out_of_flow {
+                Contents::Inline(
+                    children
+                        .into_iter()
+                        .filter_map(|c| match c {
+                            Child::Inline(item) => Some(item),
+                            Child::Block(_) => None,
+                        })
+                        .collect(),
+                )
+            } else {
+                self.wrap_inline_runs(children, &style, decorations)
+            };
         BlockBox {
             node: Some(node),
             style,
@@ -173,11 +199,17 @@ impl<'a> Builder<'a> {
         let mut blocks = Vec::new();
         let mut run: Vec<InlineItem<'a>> = Vec::new();
         let flush = |run: &mut Vec<InlineItem<'a>>, blocks: &mut Vec<BlockBox<'a>>| {
-            if run
-                .iter()
-                .all(|item| is_collapsible_space(item, parent.white_space))
-            {
-                run.clear();
+            // A run of only white space and out-of-flow boxes makes no
+            // anonymous block: the boxes go between the blocks.
+            if run.iter().all(|item| {
+                matches!(item, InlineItem::OutOfFlow(_))
+                    || is_collapsible_space(item, parent.white_space)
+            }) {
+                for item in run.drain(..) {
+                    if let InlineItem::OutOfFlow(block) = item {
+                        blocks.push(*block);
+                    }
+                }
                 return;
             }
             blocks.push(BlockBox {
@@ -219,6 +251,14 @@ impl<'a> Builder<'a> {
                     };
                     match child_style.display {
                         Display::None => {}
+                        _ if child_style.position.is_out_of_flow() => {
+                            children.push(InlineItem::OutOfFlow(Box::new(self.block(
+                                child,
+                                Cow::Borrowed(child_style),
+                                None,
+                                TextDecorations::NONE,
+                            ))));
+                        }
                         _ if element.is_html("br") => {
                             children.push(InlineItem::LineBreak(child_style))
                         }
@@ -247,9 +287,11 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Whether an element between `id` and `top` is `display: none`.
+    /// Whether an element between `id` and `top`, or `id` itself, is
+    /// `display: none` or out of flow, so `id` doesn't make `top` hold
+    /// blocks.
     fn hidden_by_ancestor(&self, id: NodeId, top: NodeId) -> bool {
-        let mut current = self.document.node(id).parent();
+        let mut current = Some(id);
         while let Some(ancestor) = current {
             if ancestor == top {
                 return false;
@@ -257,7 +299,7 @@ impl<'a> Builder<'a> {
             if self
                 .styles
                 .get(ancestor)
-                .is_some_and(|s| s.display == Display::None)
+                .is_some_and(|s| s.display == Display::None || s.position.is_out_of_flow())
             {
                 return true;
             }
@@ -273,24 +315,16 @@ fn is_collapsible_space(item: &InlineItem, white_space: WhiteSpace) -> bool {
         InlineItem::Text(text) => {
             white_space.collapses_spaces() && text.chars().all(char::is_whitespace)
         }
-        InlineItem::Span { .. } | InlineItem::LineBreak(_) => false,
+        InlineItem::Span { .. } | InlineItem::LineBreak(_) | InlineItem::OutOfFlow(_) => false,
     }
 }
 
 /// The style of an anonymous block: inherited properties from its parent,
 /// everything else initial.
 fn anonymous_style(parent: &ComputedStyle) -> ComputedStyle {
-    let initial = ComputedStyle::initial();
     ComputedStyle {
         display: Display::Block,
-        background_color: initial.background_color,
-        margin: Edges::all(LengthPercentageAuto::Px(0.0)),
-        padding: Edges::all(LengthPercentage::Px(0.0)),
-        border: Edges::all(BorderSide::default()),
-        width: LengthPercentageAuto::Auto,
-        height: LengthPercentageAuto::Auto,
-        text_decoration_line: initial.text_decoration_line,
-        ..parent.clone()
+        ..ComputedStyle::inherited_from(parent)
     }
 }
 

@@ -11,12 +11,14 @@ mod box_tree;
 mod fragment;
 mod hit_test;
 mod inline;
+mod paint_order;
 
 pub use fragment::{
     BoxFragment, Decoration, Fragment, InlineFragment, InlineRect, MarkerFragment, MarkerKind,
     PageLayout, Rect, TextBrush, TextDecorations, TextFragment,
 };
 pub use hit_test::HitResult;
+pub use paint_order::PaintStep;
 pub use parley;
 pub use parley::Layout;
 
@@ -38,14 +40,17 @@ impl LayoutEngine {
         Self::default()
     }
 
-    /// Lays `document` out in a viewport `width` px wide, with fonts from
-    /// `font_cx`.
+    /// Lays `document` out in a viewport `width` by `viewport_height` px,
+    /// with fonts from `font_cx`. The viewport's height is the height of
+    /// the initial containing block, which absolutely positioned boxes
+    /// without a positioned ancestor are placed in.
     pub fn layout(
         &mut self,
         font_cx: &mut FontContext,
         document: &Document,
         styles: &Styles,
         width: f32,
+        viewport_height: f32,
     ) -> PageLayout {
         let Some(root) = box_tree::build(document, styles) else {
             return PageLayout {
@@ -62,7 +67,23 @@ impl LayoutEngine {
         let top = laid.margin_top.resolve();
         let mut fragment = laid.fragment;
         fragment.translate(laid.margin_left, top);
-        let height = top + fragment.border_rect.height + laid.margin_bottom.resolve();
+        let flow_height = top + fragment.border_rect.height + laid.margin_bottom.resolve();
+        // Absolutely positioned boxes with no positioned ancestor, and fixed
+        // ones, are placed in the initial containing block: the viewport.
+        let viewport = Rect::new(0.0, 0.0, width, viewport_height);
+        let mut pending = laid.out_of_flow;
+        while let Some(mut next) = pending.pop() {
+            next.x += laid.margin_left;
+            next.y += top;
+            let (placed, fixed) = block_layout.layout_absolute(next, viewport);
+            fragment.children.push(Fragment::Box(placed));
+            pending.extend(fixed.into_iter().map(|mut p| {
+                p.x -= laid.margin_left;
+                p.y -= top;
+                p
+            }));
+        }
+        let height = flow_height.max(overflow_bottom(&fragment));
         let canvas_background = propagate_background(document, &mut fragment);
         PageLayout {
             root: Some(fragment),
@@ -71,6 +92,24 @@ impl LayoutEngine {
             canvas_background,
         }
     }
+}
+
+/// The bottom of everything in `fragment` that isn't clipped: the page
+/// scrolls far enough to show content overflowing its boxes, such as
+/// positioned boxes below the flow.
+fn overflow_bottom(fragment: &BoxFragment) -> f32 {
+    let mut bottom = fragment.border_rect.bottom();
+    if fragment.clip.is_some() {
+        return bottom;
+    }
+    for child in &fragment.children {
+        bottom = bottom.max(match child {
+            Fragment::Box(child) => overflow_bottom(child),
+            Fragment::Text(text) => text.origin.1 + text.layout.height(),
+            Fragment::Marker(_) => continue,
+        });
+    }
+    bottom
 }
 
 /// Moves the root's background, or else the body's, to the canvas, as
