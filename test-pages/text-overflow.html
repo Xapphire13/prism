@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Text overflow</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; font-size: 15px; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 16px; }
+  .box { width: 260px; background: white; border: 1px solid #bbb; padding: 4px 8px; margin: 0 0 8px; white-space: nowrap; overflow: hidden; }
+  .ellipsis { text-overflow: ellipsis; }
+  a { color: #1a0dab; }
+  .title { font-size: 18px; }
+  .url { color: #006621; font-size: 13px; }
+  .row { display: flex; align-items: center; width: 278px; margin: 0 0 8px; }
+  .row img { width: 16px; height: 16px; margin-right: 6px; flex-shrink: 0; }
+  .row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+</style>
+</head>
+<body>
+<h1>Text overflow</h1>
+<p class="intro">Lines too long for boxes that clip them: cut off, or ended with "…". Compare with another browser.</p>
+<div class="box">Clipped: this line runs right off the end of its box</div>
+<div class="box ellipsis">Ellipsis: this line runs right off the end of its box</div>
+<div class="box ellipsis">Fits: no ellipsis</div>
+<div class="box ellipsis title"><a href="#">A long underlined link title that doesn't fit</a></div>
+<div class="box ellipsis url">www.example.com/a/very/long/path/to/a/page/that/goes/on</div>
+<div class="box ellipsis" style="text-overflow: clip ellipsis">Two values: the second is for the end</div>
+<div class="row"><img src="images/badge.ico" alt=""><span class="url">in a flex row, beside an icon: www.example.com/long/path</span></div>
+<div class="box ellipsis" style="white-space: normal; height: 40px">Wrapping text only gets an ellipsis on lines that are themselves too long: supercalifragilisticexpialidocious</div>
+</body>
+</html>

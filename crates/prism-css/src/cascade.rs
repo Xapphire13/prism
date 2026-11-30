@@ -922,6 +922,7 @@ impl Context<'_> {
                 };
             }
             (L::Order, SpecifiedValue::Order(v)) => style.order = *v,
+            (L::TextOverflow, SpecifiedValue::TextOverflow(v)) => style.text_overflow = *v,
             (L::RowGap, SpecifiedValue::Length(length)) => {
                 style.row_gap = self.length_percentage_auto(style, *length);
             }
@@ -1070,5 +1071,6 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::FlexBasis => style.flex_basis = source.flex_basis,
         L::Order => style.order = source.order,
         L::RowGap => style.row_gap = source.row_gap,
+        L::TextOverflow => style.text_overflow = source.text_overflow,
     }
 }

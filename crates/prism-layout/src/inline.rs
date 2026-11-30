@@ -278,6 +278,7 @@ pub(crate) fn layout_inline<'b, 'a>(
             spans: spans.iter().map(|span| span.node).collect(),
             span_offsets,
             line_shifts: Vec::new(),
+            ellipsis: None,
         }),
         out_of_flow,
         atomics: placed,

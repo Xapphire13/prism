@@ -7,7 +7,7 @@ use crate::background::{BackgroundImage, BackgroundPosition, BackgroundRepeat, B
 use crate::custom::CustomProperties;
 use crate::effects::{BoxShadow, CornerRadius, FilterFunction};
 use crate::flex::{Align, FlexBasis, FlexDirection, FlexWrap};
-use crate::values::{Appearance, BoxSizing, Clear, Float};
+use crate::values::{Appearance, BoxSizing, Clear, Float, TextOverflow};
 use crate::values::{
     BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
     LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Overflow, Position,
@@ -119,6 +119,7 @@ pub struct ComputedStyle {
     pub order: i32,
     /// `row-gap`: `Auto` for `normal`, which is 0 in flex layout.
     pub row_gap: LengthPercentageAuto,
+    pub text_overflow: TextOverflow,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -192,6 +193,7 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     flex_basis: FlexBasis::Size(LengthPercentageAuto::Auto),
     order: 0,
     row_gap: LengthPercentageAuto::Auto,
+    text_overflow: TextOverflow::Clip,
     custom_properties: CustomProperties::empty(),
 });
 

@@ -1892,3 +1892,22 @@ fn flex_items_are_blockified() {
     assert_eq!(get("b").float, Float::None);
     assert_eq!(get("plain").display, Display::Inline);
 }
+
+#[test]
+fn parses_text_overflow() {
+    let overflow = |css: &str| style_with(css, "<p id=t>x</p>").text_overflow;
+    assert_eq!(overflow(""), TextOverflow::Clip);
+    assert_eq!(
+        overflow("#t { text-overflow: ellipsis }"),
+        TextOverflow::Ellipsis
+    );
+    assert_eq!(
+        overflow("#t { text-overflow: clip ellipsis }"),
+        TextOverflow::Ellipsis
+    );
+    assert_eq!(
+        overflow("#t { text-overflow: ellipsis clip }"),
+        TextOverflow::Clip
+    );
+    assert_eq!(overflow("#t { text-overflow: fade }"), TextOverflow::Clip);
+}

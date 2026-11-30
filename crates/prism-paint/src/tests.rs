@@ -281,3 +281,43 @@ fn filters_apply_to_a_group() {
     let mut scene = Scene::new();
     list.paint(&mut scene, Affine::IDENTITY);
 }
+
+#[test]
+fn ellipses_replace_the_glyphs_that_overflow() {
+    let glyphs = |list: &DisplayList| -> Vec<(usize, f32)> {
+        list.items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Glyphs(run) => Some((
+                    run.glyphs.len(),
+                    run.glyphs.iter().map(|g| g.x).fold(0.0, f32::max),
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    let css = "p { width: 60px; white-space: nowrap; overflow: hidden; font-size: 10px; text-decoration: underline }";
+    let clipped = list(&format!(
+        "<style>{css}</style><p>a line much too long to fit</p>"
+    ));
+    let ellipsis = list(&format!(
+        "<style>{css} p {{ text-overflow: ellipsis }}</style><p>a line much too long to fit</p>"
+    ));
+    let (all, _) = glyphs(&clipped)[0];
+    let cut = glyphs(&ellipsis);
+    // Fewer glyphs, all before the end, then the "…" itself.
+    assert_eq!(cut.len(), 2, "{cut:?}");
+    assert!(cut[0].0 < all);
+    assert_eq!(cut[1].0, 1);
+    assert!(cut[1].1 < 8.0 + 60.0 && cut[1].1 > cut[0].1);
+    // The underline stops where the text does.
+    let underline = ellipsis
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::TextDecoration { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .unwrap();
+    assert!(underline.right() <= cut[1].1 + 0.5);
+}

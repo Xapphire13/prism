@@ -521,6 +521,21 @@ pub struct TextFragment {
     /// columns: from each listed line index on, until the next, the lines
     /// are moved by `(dx, dy)`.
     pub(crate) line_shifts: Vec<(usize, f32, f32)>,
+    /// For `text-overflow: ellipsis`: the lines that overflow, cut short
+    /// with "…".
+    pub ellipsis: Option<Box<Ellipsis>>,
+}
+
+/// Where `text-overflow: ellipsis` cuts lines short.
+#[derive(Debug)]
+pub struct Ellipsis {
+    /// The indexes of the lines that overflow.
+    pub lines: Vec<usize>,
+    /// How far along a line, in the layout's coordinates, the ellipsis
+    /// must end: the content box's end.
+    pub end: f32,
+    /// The "…", laid out in the block's font.
+    pub layout: Layout<TextBrush>,
 }
 
 impl TextFragment {

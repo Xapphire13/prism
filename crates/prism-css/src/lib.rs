@@ -44,7 +44,7 @@ pub use values::{
     Appearance, BorderSide, BorderStyle, BoxSizing, Clear, Cursor, Display, Edges, Float,
     FontFamily, FontStyle, FontWeight, GenericFontFamily, LengthPercentage, LengthPercentageAuto,
     LineHeight, ListStyleType, Overflow, Position, Side, TextAlign, TextDecorationLine,
-    TextDecorationStyle, VerticalAlign, Visibility, WhiteSpace,
+    TextDecorationStyle, TextOverflow, VerticalAlign, Visibility, WhiteSpace,
 };
 
 #[cfg(test)]

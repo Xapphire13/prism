@@ -1651,3 +1651,22 @@ fn inline_flex_containers_shrink_to_fit() {
     );
     assert_eq!(laid.get("f").border_rect.width, 46.0);
 }
+
+#[test]
+fn overflowing_lines_end_in_an_ellipsis() {
+    let laid = Laid::new(
+        &page(
+            "p { width: 60px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 10px }",
+            "<p id=cut>a line much too long to fit</p><p id=fits>short</p>\
+             <p id=visible style='overflow: visible'>a line much too long to fit</p>",
+        ),
+        400.0,
+    );
+    let ellipsis = laid.text("cut").ellipsis.as_deref().expect("an ellipsis");
+    assert_eq!(ellipsis.lines, [0]);
+    assert_eq!(ellipsis.end, 60.0);
+    assert!(ellipsis.layout.width() > 0.0);
+    // Lines that fit, and boxes that don't clip, show all their text.
+    assert!(laid.text("fits").ellipsis.is_none());
+    assert!(laid.text("visible").ellipsis.is_none());
+}

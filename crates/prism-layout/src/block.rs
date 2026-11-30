@@ -340,6 +340,28 @@ impl BlockLayout<'_> {
                 if let Some(mut text) = inline.text {
                     content_height = text.layout.height();
                     text.origin = (content_x, content_y);
+                    // Lines that overflow a box clipping them end in "…".
+                    if style.text_overflow == prism_css::TextOverflow::Ellipsis
+                        && style.overflow_x.clips()
+                    {
+                        let lines: Vec<usize> = text
+                            .layout
+                            .lines()
+                            .enumerate()
+                            .filter(|(_, line)| {
+                                let metrics = line.metrics();
+                                metrics.offset + metrics.advance > content_width + 0.5
+                            })
+                            .map(|(index, _)| index)
+                            .collect();
+                        if !lines.is_empty() {
+                            text.ellipsis = Some(Box::new(crate::fragment::Ellipsis {
+                                lines,
+                                end: content_width,
+                                layout: layout_line(self.layout_cx, self.font_cx, style, "…"),
+                            }));
+                        }
+                    }
                     let mut fragment = Fragment::Text(Box::new(text));
                     // Inline rects were computed relative to the layout.
                     if let Fragment::Text(text) = &mut fragment {

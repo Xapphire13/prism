@@ -32,6 +32,7 @@ use crate::values::{
     text_decoration_style_keyword, visibility_keyword, white_space_keyword,
 };
 use crate::values::{Clear, Float, clear_keyword, float_keyword};
+use crate::values::{TextOverflow, text_overflow_keyword};
 
 /// A supported longhand property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,6 +100,7 @@ pub(crate) enum LonghandId {
     FlexBasis,
     Order,
     RowGap,
+    TextOverflow,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -106,7 +108,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 84;
+    pub(crate) const COUNT: usize = 85;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -198,6 +200,7 @@ impl LonghandId {
             Self::FlexBasis,
             Self::Order,
             Self::RowGap,
+            Self::TextOverflow,
         ]
     };
 
@@ -268,6 +271,7 @@ impl LonghandId {
             Self::FlexBasis => 81,
             Self::Order => 82,
             Self::RowGap => 83,
+            Self::TextOverflow => 84,
         }
     }
 
@@ -357,6 +361,7 @@ pub(crate) enum SpecifiedValue {
     /// `flex-basis`: `None` for `content`.
     FlexBasis(Option<SpecifiedLength>),
     Order(i32),
+    TextOverflow(TextOverflow),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -428,6 +433,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         "flex" | "-webkit-flex" => Some(vec![L::FlexGrow, L::FlexShrink, L::FlexBasis]),
         "order" | "-webkit-order" => one(L::Order),
         "row-gap" | "grid-row-gap" => one(L::RowGap),
+        "text-overflow" => one(L::TextOverflow),
         "gap" | "grid-gap" => Some(vec![L::RowGap, L::ColumnGap]),
         "width" => one(L::Width),
         "height" => one(L::Height),
@@ -788,6 +794,18 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
         L::FlexGrow | L::FlexShrink => SpecifiedValue::FlexFactor(parse_flex_factor(input)?),
         L::FlexBasis => SpecifiedValue::FlexBasis(parse_flex_basis(input)?),
         L::Order => SpecifiedValue::Order(input.expect_integer().map_err(|_| ())?),
+        L::TextOverflow => {
+            // One value is for the line's end; with two, the second is,
+            // and lines only overflow at the end in left-to-right text.
+            let first = parse_keyword(input, text_overflow_keyword)?;
+            let end = input
+                .try_parse(|i| {
+                    parse_keyword(i, text_overflow_keyword)
+                        .map_err(|()| i.new_error_for_next_token::<()>())
+                })
+                .unwrap_or(first);
+            SpecifiedValue::TextOverflow(end)
+        }
         L::ColumnGap | L::RowGap => {
             if input
                 .try_parse(|i| i.expect_ident_matching("normal"))

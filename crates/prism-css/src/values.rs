@@ -182,6 +182,24 @@ pub enum VerticalAlign {
     Length(f32),
 }
 
+/// `text-overflow`: what shows where a line overflows a box that clips it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextOverflow {
+    /// The text is cut off at the edge.
+    #[default]
+    Clip,
+    /// The text ends early, with "…".
+    Ellipsis,
+}
+
+pub(crate) fn text_overflow_keyword(name: &str) -> Option<TextOverflow> {
+    Some(match name {
+        "clip" => TextOverflow::Clip,
+        "ellipsis" => TextOverflow::Ellipsis,
+        _ => return None,
+    })
+}
+
 /// Which side a box floats to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Float {

@@ -440,7 +440,7 @@ impl DisplayList {
                         stroke: Some((rect.width / 6.0).max(1.0)),
                     }),
                     MarkerKind::Text { origin, layout } => {
-                        self.push_glyphs(layout, *origin, |_| (0.0, 0.0), |_| (0.0, 0.0))
+                        self.push_glyphs(layout, *origin, |_| (0.0, 0.0), |_| (0.0, 0.0), |_| None);
                     }
                 }
             }
@@ -467,26 +467,59 @@ impl DisplayList {
                 }
             }
         }
-        self.push_glyphs(
+        // `text-overflow: ellipsis` cuts overflowing lines short, leaving
+        // room for the "…" before the content box's end.
+        let ellipsis = text.ellipsis.as_deref();
+        let cut = |line: usize| {
+            let ellipsis = ellipsis.filter(|e| e.lines.contains(&line))?;
+            Some(text.origin.0 + text.line_offset(line).0 + ellipsis.end - ellipsis.layout.width())
+        };
+        let ends = self.push_glyphs(
             &text.layout,
             text.origin,
             |span| text.offset_of(span),
             |line| text.line_offset(line),
+            cut,
         );
+        if let Some(ellipsis) = ellipsis {
+            let lines: Vec<_> = text.layout.lines().collect();
+            for (index, end) in ends {
+                let (Some(line), Some(own)) = (lines.get(index), ellipsis.layout.lines().next())
+                else {
+                    continue;
+                };
+                let baseline = text.origin.1 + text.line_offset(index).1 + line.metrics().baseline;
+                let origin = (end, baseline - own.metrics().baseline);
+                self.push_glyphs(
+                    &ellipsis.layout,
+                    origin,
+                    |_| (0.0, 0.0),
+                    |_| (0.0, 0.0),
+                    |_| None,
+                );
+            }
+        }
     }
 
     /// Pushes the glyphs of `layout`, placed at `(x, y)`, with their
     /// decorations: underlines and overlines below the glyphs, and
     /// line-throughs over them, as CSS paints them.
+    ///
+    /// Lines `cut` gives an x for lose the glyphs reaching past it; for each
+    /// such line, it returns where the glyphs kept end.
     fn push_glyphs(
         &mut self,
         layout: &Layout<TextBrush>,
         origin: (f32, f32),
         offset_of: impl Fn(Option<u32>) -> (f32, f32),
         line_offset: impl Fn(usize) -> (f32, f32),
-    ) {
+        cut: impl Fn(usize) -> Option<f32>,
+    ) -> Vec<(usize, f32)> {
+        let mut ends = Vec::new();
         for (index, line) in layout.lines().enumerate() {
             let (line_x, line_y) = line_offset(index);
+            let cut = cut(index);
+            let mut end = origin.0 + line_x;
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
                     continue;
@@ -497,20 +530,38 @@ impl DisplayList {
                 }
                 let (dx, dy) = offset_of(TextFragment::span_of(&brush));
                 let (x, y) = (origin.0 + dx + line_x, origin.1 + dy + line_y);
+                // Where this run's kept glyphs end.
+                let run_end = glyph_run
+                    .positioned_glyphs()
+                    .map(|g| x + g.x + g.advance)
+                    .filter(|&right| cut.is_none_or(|cut| right <= cut + 0.01))
+                    .fold(f32::NEG_INFINITY, f32::max);
+                end = end.max(run_end);
+                let trim = |rect: Rect| match cut {
+                    Some(_) if run_end.is_finite() => {
+                        Rect::new(rect.x, rect.y, (run_end - rect.x).max(0.0), rect.height)
+                    }
+                    Some(_) => Rect::default(),
+                    None => rect,
+                };
                 let lines = DecorationLines::of(&glyph_run, (x, y));
                 for (decoration, rect) in [
                     (brush.decorations.underline, lines.underline),
                     (brush.decorations.overline, lines.overline),
                 ] {
-                    self.push_decoration(decoration, rect);
+                    self.push_decoration(decoration, trim(rect));
                 }
                 let color = brush.color;
                 if !color.is_transparent() {
-                    self.push_run(&glyph_run, color, (x, y));
+                    self.push_run(&glyph_run, color, (x, y), cut);
                 }
-                self.push_decoration(brush.decorations.line_through, lines.line_through);
+                self.push_decoration(brush.decorations.line_through, trim(lines.line_through));
+            }
+            if cut.is_some() {
+                ends.push((index, end));
             }
         }
+        ends
     }
 
     fn push_decoration(&mut self, decoration: Option<Decoration>, rect: Rect) {
@@ -527,15 +578,18 @@ impl DisplayList {
     }
 
     /// Pushes one run's glyphs, in `color`, from a layout placed at `(x, y)`.
+    /// Glyphs reaching past `cut`, if given, are left out.
     fn push_run(
         &mut self,
         glyph_run: &ParleyGlyphRun<TextBrush>,
         color: Color,
         (x, y): (f32, f32),
+        cut: Option<f32>,
     ) {
         let run = glyph_run.run();
         let glyphs: Vec<vello::Glyph> = glyph_run
             .positioned_glyphs()
+            .filter(|g| cut.is_none_or(|cut| x + g.x + g.advance <= cut + 0.01))
             .map(|g| vello::Glyph {
                 id: g.id,
                 x: g.x + x,
