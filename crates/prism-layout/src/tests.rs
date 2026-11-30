@@ -1289,3 +1289,20 @@ fn lines_balance_across_columns_by_width() {
     assert!(s7.x > 360.0 && approx(s7.y, 10.0), "{s7:?}");
     assert!(!laid.text("cols").line_shifts.is_empty());
 }
+
+#[test]
+fn collapsed_negative_margins_bring_formatting_contexts_beside_floats() {
+    // A float whose bottom margin reaches below its clearfixed container,
+    // then a formatting context pulled up into that margin by a negative
+    // top margin that collapses through its parent and an empty sibling.
+    let laid = Laid::new(
+        &page(
+            ".grid::after { content: ' '; display: block; clear: both }
+             .f { float: left; width: 100px; height: 30px; margin-bottom: 16px }
+             #bfc { overflow: hidden; margin-top: -16px; height: 10px }",
+            "<div class=grid><div class=f></div></div><nav><div> <b style='display:none'>x</b> </div><div id=bfc></div></nav>",
+        ),
+        300.0,
+    );
+    assert_eq!(rect(laid.get("bfc")), (100.0, 30.0, 200.0, 10.0));
+}

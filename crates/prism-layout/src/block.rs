@@ -408,7 +408,10 @@ impl BlockLayout<'_> {
                     let mut expected = if at_top {
                         0.0
                     } else {
-                        cursor + pending.adjoin(own_margin(child.style.margin.top)).resolve()
+                        cursor
+                            + pending
+                                .adjoin_all(leading_margin(child, content_width))
+                                .resolve()
                     };
                     let cleared = (child.style.clear != prism_css::Clear::None)
                         .then(|| self.floats.clearance(child.style.clear))
@@ -742,9 +745,26 @@ impl BlockLayout<'_> {
                 (width, width)
             }
             Contents::Inline(items) => {
-                let mut sizes = Vec::new();
-                self.atomic_contributions(items, &mut sizes);
-                inline_content_widths(self.layout_cx, self.font_cx, &block.style, items, &sizes)
+                // Inline-blocks at their narrowest for the min-content
+                // width, and at their widest for the max-content width.
+                let mut narrowest = Vec::new();
+                let mut widest = Vec::new();
+                self.atomic_contributions(items, &mut narrowest, &mut widest);
+                let (min, _) = inline_content_widths(
+                    self.layout_cx,
+                    self.font_cx,
+                    &block.style,
+                    items,
+                    &narrowest,
+                );
+                let (_, max) = inline_content_widths(
+                    self.layout_cx,
+                    self.font_cx,
+                    &block.style,
+                    items,
+                    &widest,
+                );
+                (min, max)
             }
             Contents::Replaced(_) => {
                 let width = self.natural_size(block, 0.0, None).map_or(0.0, |(w, _)| w);
@@ -857,20 +877,29 @@ impl BlockLayout<'_> {
         }
     }
 
-    /// The max-content contributions of the atomic inlines in `items`, as
-    /// sizes for measuring a line's content widths.
-    fn atomic_contributions(&mut self, items: &[InlineItem], out: &mut Vec<AtomicSize>) {
+    /// The min-content and max-content contributions of the atomic inlines
+    /// in `items`, as sizes for measuring a line's content widths.
+    fn atomic_contributions(
+        &mut self,
+        items: &[InlineItem],
+        narrowest: &mut Vec<AtomicSize>,
+        widest: &mut Vec<AtomicSize>,
+    ) {
+        let size = |width| AtomicSize {
+            width,
+            height: 0.0,
+            baseline: None,
+            vertical_align: Default::default(),
+        };
         for item in items {
             match item {
-                InlineItem::Span { children, .. } => self.atomic_contributions(children, out),
+                InlineItem::Span { children, .. } => {
+                    self.atomic_contributions(children, narrowest, widest);
+                }
                 InlineItem::Atomic(block) => {
-                    let (_, max) = self.contribution(block);
-                    out.push(AtomicSize {
-                        width: max,
-                        height: 0.0,
-                        baseline: None,
-                        vertical_align: Default::default(),
-                    });
+                    let (min, max) = self.contribution(block);
+                    narrowest.push(size(min));
+                    widest.push(size(max));
                 }
                 _ => {}
             }
@@ -1026,6 +1055,63 @@ impl<'s> Sizing<'s> {
         }
         height
     }
+}
+
+/// The top margin `block` is expected to have once collapsed with the
+/// top margins of its first in-flow descendants, as far as they adjoin:
+/// through no border, padding or new formatting context, and past empty
+/// boxes that margins collapse through. Used to guess where a box goes
+/// before it's laid out, for floats beside it.
+fn leading_margin(block: &BlockBox, cb_width: f32) -> CollapsedMargin {
+    let style = &*block.style;
+    let margin = |m: LengthPercentageAuto| m.resolve(cb_width).unwrap_or(0.0);
+    let mut collapsed = CollapsedMargin::new(margin(style.margin.top));
+    let padding_top = style.padding.top.resolve(cb_width);
+    if style.border.top.width != 0.0 || padding_top != 0.0 || establishes_formatting_context(style)
+    {
+        return collapsed;
+    }
+    let Contents::Blocks(children) = &block.contents else {
+        return collapsed;
+    };
+    let width = cb_width;
+    for child in children
+        .iter()
+        .filter(|c| !c.is_out_of_flow() && !c.is_float())
+    {
+        collapsed = collapsed.adjoin_all(leading_margin(child, width));
+        if !is_plainly_empty(child) {
+            break;
+        }
+        // Margins collapse through an empty box: its bottom margin too.
+        collapsed = collapsed.adjoin(margin(child.style.margin.bottom));
+    }
+    collapsed
+}
+
+/// Whether `block` is empty with nothing to stop margins collapsing
+/// through it: no content, height, border or padding.
+fn is_plainly_empty(block: &BlockBox) -> bool {
+    let style = &*block.style;
+    let empty = match &block.contents {
+        Contents::Inline(items) => items.iter().all(|item| {
+            matches!(item, InlineItem::OutOfFlow(_))
+                || crate::box_tree::is_collapsible_space(item, style.white_space)
+        }),
+        Contents::Blocks(children) => children
+            .iter()
+            .all(|c| c.is_out_of_flow() || c.is_float() || is_plainly_empty(c)),
+        Contents::Replaced(_) => false,
+    };
+    empty
+        && block.marker.is_none()
+        && style.height.is_auto()
+        && style.min_height.is_auto()
+        && prism_css::Side::ALL.iter().all(|&side| {
+            style.border.get(side).width == 0.0
+                && style.padding.get(side).resolve(0.0) == 0.0
+                && !style.padding.get(side).has_percent()
+        })
 }
 
 /// How a multi-column box divides its width: how many columns, how wide,

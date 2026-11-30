@@ -682,7 +682,7 @@ fn control_of<'a>(
 }
 
 /// Whether `item` would collapse away entirely.
-fn is_collapsible_space(item: &InlineItem, white_space: WhiteSpace) -> bool {
+pub(crate) fn is_collapsible_space(item: &InlineItem, white_space: WhiteSpace) -> bool {
     match item {
         InlineItem::Text(text) => {
             white_space.collapses_spaces() && text.chars().all(char::is_whitespace)
