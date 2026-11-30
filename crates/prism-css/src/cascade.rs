@@ -225,6 +225,11 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
         .iter()
         .map(|(_, rule)| ancestor_hashes(&rule.selectors, quirks_mode))
         .collect();
+    // Which rules might select a pseudo-element.
+    let selects_pseudo: Vec<bool> = rules
+        .iter()
+        .map(|(_, rule)| has_pseudo_element(&rule.selectors))
+        .collect();
     // The elements around the one being styled, outermost first, which
     // the matcher's ancestor filter holds.
     let mut ancestors: Vec<NodeId> = Vec::new();
@@ -255,6 +260,9 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
                     &element.name.local,
                     &mut candidates,
                 );
+                let pseudo_candidates = candidates
+                    .iter()
+                    .any(|&number| selects_pseudo[number as usize]);
                 let candidates: Vec<_> = candidates
                     .iter()
                     .map(|&number| {
@@ -286,10 +294,7 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
                 styles.nodes.insert(id, index);
                 styles.styles.push(style);
                 // Pseudo-elements, if a rule might select one.
-                if candidates
-                    .iter()
-                    .any(|(_, rule, _)| has_pseudo_element(&rule.selectors))
-                {
+                if pseudo_candidates {
                     for pseudo in [PseudoElement::Before, PseudoElement::After] {
                         let cascaded = cascade(
                             &mut matcher,
@@ -299,6 +304,14 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
                             None,
                             None,
                         );
+                        // Without `content`, a pseudo-element generates
+                        // nothing, so its style isn't needed.
+                        let content = cascaded.winners[LonghandId::Content.index()];
+                        if content
+                            .is_none_or(|value| matches!(value, SpecifiedValue::Content(None)))
+                        {
+                            continue;
+                        }
                         let style = compute(
                             &cascaded,
                             &styles.styles[index],
