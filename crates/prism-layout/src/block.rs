@@ -591,6 +591,7 @@ impl BlockLayout<'_> {
                 .all(prism_css::CornerRadius::is_zero))
             .then(|| Box::new(style.border_radius)),
             shadows: (!style.box_shadow.is_empty()).then(|| style.box_shadow.clone()),
+            filter: (!style.filter.is_empty()).then(|| style.filter.clone()),
             control: match block.control {
                 _ if style.appearance != Appearance::Auto => None,
                 Some(Control::Select { .. }) => Some(ControlMark::SelectArrow),

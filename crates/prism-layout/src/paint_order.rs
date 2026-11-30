@@ -36,6 +36,10 @@ pub enum PaintStep<'a> {
     /// Paints what follows, until the matching [`PaintStep::Pop`], into a
     /// group composited with this opacity.
     PushOpacity(f32),
+    /// Applies filter functions, in order, to what's been painted since
+    /// the last [`PaintStep::PushOpacity`], which the matching
+    /// [`PaintStep::Pop`] then composites.
+    Filter(&'a [prism_css::FilterFunction]),
     Pop,
 }
 
@@ -122,12 +126,25 @@ impl<'a> Painter<'_, 'a> {
         }
         let fragment = layer.fragment;
         if fragment.makes_stacking_context() {
-            let translucent = fragment.opacity < 1.0;
-            if translucent {
-                self.steps.push(PaintStep::PushOpacity(fragment.opacity));
+            // A filter's opacity() fades the group like `opacity` does.
+            let filter = fragment.filter.as_deref();
+            let alpha =
+                filter
+                    .unwrap_or_default()
+                    .iter()
+                    .fold(fragment.opacity, |alpha, function| match function {
+                        prism_css::FilterFunction::Opacity(amount) => alpha * amount,
+                        _ => alpha,
+                    });
+            let grouped = alpha < 1.0 || filter.is_some();
+            if grouped {
+                self.steps.push(PaintStep::PushOpacity(alpha));
             }
             self.context(layer);
-            if translucent {
+            if let Some(filter) = filter {
+                self.steps.push(PaintStep::Filter(filter));
+            }
+            if grouped {
                 self.steps.push(PaintStep::Pop);
             }
         } else {

@@ -742,6 +742,7 @@ impl Context<'_> {
                 style.column_width = self.length_percentage_auto(style, *length);
             }
             (L::ColumnCount, SpecifiedValue::ColumnCount(count)) => style.column_count = *count,
+            (L::Filter, SpecifiedValue::Filter(filter)) => style.filter = filter.clone(),
             (L::BoxShadow, SpecifiedValue::BoxShadow(shadows)) => {
                 style.box_shadow = shadows
                     .iter()
@@ -875,5 +876,6 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
             style.border_radius[corner as usize] = source.border_radius[corner as usize];
         }
         L::BoxShadow => style.box_shadow = source.box_shadow.clone(),
+        L::Filter => style.filter = source.filter.clone(),
     }
 }

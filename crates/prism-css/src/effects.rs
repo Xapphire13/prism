@@ -1,7 +1,8 @@
 //! Values for how a box is drawn beyond its background and borders:
-//! rounded corners and shadows (CSS Backgrounds 3 §§ 5 and 6).
+//! rounded corners and shadows (CSS Backgrounds 3 §§ 5 and 6), and
+//! filters (Filter Effects 1).
 
-use cssparser::Parser;
+use cssparser::{Parser, Token};
 
 use crate::Color;
 use crate::color::{SpecifiedColor, parse_color};
@@ -215,4 +216,112 @@ fn parse_shadow(input: &mut Parser) -> Result<SpecifiedShadow, ()> {
         spread: lengths.get(3).copied().unwrap_or(zero),
         color: color.unwrap_or(SpecifiedColor::CurrentColor),
     })
+}
+
+/// One function in a `filter` list, with its amount.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FilterFunction {
+    /// From 0 (unchanged) to 1 (inverted).
+    Invert(f32),
+    /// From 0 to 1 (gray).
+    Grayscale(f32),
+    /// From 0 to 1.
+    Sepia(f32),
+    /// From 0 (transparent) to 1.
+    Opacity(f32),
+    /// 0 is black, 1 unchanged, more is brighter.
+    Brightness(f32),
+    /// 1 is unchanged.
+    Contrast(f32),
+    /// 0 is gray, 1 unchanged.
+    Saturate(f32),
+    /// In degrees.
+    HueRotate(f32),
+    /// `blur()`, `drop-shadow()` or a `url()` reference: valid, but not
+    /// drawn.
+    Unsupported,
+}
+
+/// `filter`: `none` (an empty list), or functions applied in order.
+pub(crate) fn parse_filter(input: &mut Parser) -> Result<Vec<FilterFunction>, ()> {
+    if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
+        return Ok(Vec::new());
+    }
+    let mut functions = Vec::new();
+    while !input.is_exhausted() {
+        let token = input.next().map_err(|_| ())?.clone();
+        let name = match token {
+            Token::UnquotedUrl(_) => {
+                functions.push(FilterFunction::Unsupported);
+                continue;
+            }
+            Token::Function(name) => name,
+            _ => return Err(()),
+        };
+        let function = input
+            .parse_nested_block(|i| {
+                parse_filter_function(&name, i).map_err(|()| i.new_error_for_next_token::<()>())
+            })
+            .map_err(|_| ())?;
+        functions.push(function);
+    }
+    if functions.is_empty() {
+        return Err(());
+    }
+    Ok(functions)
+}
+
+fn parse_filter_function(name: &str, input: &mut Parser) -> Result<FilterFunction, ()> {
+    use FilterFunction as F;
+    // An amount: a non-negative number or percentage, 1 if left out.
+    let amount = |input: &mut Parser| -> Result<f32, ()> {
+        if input.is_exhausted() {
+            return Ok(1.0);
+        }
+        let value = match *input.next().map_err(|_| ())? {
+            Token::Number { value, .. } => value,
+            Token::Percentage { unit_value, .. } => unit_value,
+            _ => return Err(()),
+        };
+        if value < 0.0 {
+            return Err(());
+        }
+        Ok(value)
+    };
+    let function = match name.to_ascii_lowercase().as_str() {
+        "invert" => F::Invert(amount(input)?.min(1.0)),
+        "grayscale" => F::Grayscale(amount(input)?.min(1.0)),
+        "sepia" => F::Sepia(amount(input)?.min(1.0)),
+        "opacity" => F::Opacity(amount(input)?.min(1.0)),
+        "brightness" => F::Brightness(amount(input)?),
+        "contrast" => F::Contrast(amount(input)?),
+        "saturate" => F::Saturate(amount(input)?),
+        "hue-rotate" => {
+            let degrees = if input.is_exhausted() {
+                0.0
+            } else {
+                match *input.next().map_err(|_| ())? {
+                    Token::Number { value: 0.0, .. } => 0.0,
+                    Token::Dimension {
+                        value, ref unit, ..
+                    } => match unit.to_ascii_lowercase().as_str() {
+                        "deg" => value,
+                        "rad" => value.to_degrees(),
+                        "grad" => value * 0.9,
+                        "turn" => value * 360.0,
+                        _ => return Err(()),
+                    },
+                    _ => return Err(()),
+                }
+            };
+            F::HueRotate(degrees)
+        }
+        "url" | "blur" | "drop-shadow" => {
+            // Not drawn, so their arguments are only skipped.
+            while input.next().is_ok() {}
+            F::Unsupported
+        }
+        _ => return Err(()),
+    };
+    Ok(function)
 }

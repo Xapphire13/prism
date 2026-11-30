@@ -1670,3 +1670,48 @@ fn parses_box_shadow() {
     let style = style_with("#t { -webkit-box-shadow: 2px 2px }", "<p id=t>x</p>");
     assert_eq!(style.box_shadow.len(), 1);
 }
+
+#[test]
+fn parses_filters() {
+    use FilterFunction as F;
+    let filter = |css: &str| style_with(css, "<p id=t>x</p>").filter;
+    assert_eq!(
+        &*filter(
+            "#t { filter: invert(100%) opacity(.5) brightness(1.5) hue-rotate(0.5turn) grayscale() }"
+        ),
+        [
+            F::Invert(1.0),
+            F::Opacity(0.5),
+            F::Brightness(1.5),
+            F::HueRotate(180.0),
+            F::Grayscale(1.0),
+        ]
+    );
+    // Amounts past 100% are clamped where they mean nothing more.
+    assert_eq!(
+        &*filter("#t { -webkit-filter: invert(3) }"),
+        [F::Invert(1.0)]
+    );
+    // Functions Prism doesn't draw still parse, so they win the cascade as
+    // they would elsewhere.
+    assert_eq!(
+        &*filter(
+            "#t { filter: url('data:image/svg+xml,<svg></svg>#f') blur(2px) drop-shadow(0 0 2px red) }"
+        ),
+        [F::Unsupported; 3]
+    );
+    // Wikipedia's dark-mode logo: the url() is overridden by invert().
+    assert_eq!(
+        &*filter("#t { filter: url(x.svg#f); -webkit-filter: invert(100%); filter: invert(100%) }"),
+        [F::Invert(1.0)]
+    );
+    for css in [
+        "#t { filter: none }",
+        "#t { filter: invert(-1) }",
+        "#t { filter: bogus(1) }",
+        "#t { filter: invert(1) 2 }",
+        "#t { filter: hue-rotate(10px) }",
+    ] {
+        assert!(filter(css).is_empty(), "{css}");
+    }
+}

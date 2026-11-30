@@ -35,6 +35,7 @@ impl PageLayout {
             match step {
                 PaintStep::PushClip(clip) => inside.push(!clipped && clip.contains(x, y)),
                 PaintStep::PushOpacity(_) => inside.push(!clipped),
+                PaintStep::Filter(_) => {}
                 PaintStep::Pop => {
                     inside.pop();
                 }

@@ -314,6 +314,8 @@ pub struct BoxFragment {
     pub corners: Option<Box<[CornerRadius; 4]>>,
     /// The box's shadows, top first, if it has any.
     pub shadows: Option<std::sync::Arc<[prism_css::BoxShadow]>>,
+    /// The filter functions applied to the box and its content, if any.
+    pub filter: Option<std::sync::Arc<[prism_css::FilterFunction]>>,
 }
 
 /// What a form control draws over its box.
@@ -447,7 +449,9 @@ impl BoxFragment {
     /// Whether the box makes a stacking context, which its descendants are
     /// painted within, whatever their `z-index`.
     pub fn makes_stacking_context(&self) -> bool {
-        (self.position.is_positioned() && self.z_index.is_some()) || self.opacity < 1.0
+        (self.position.is_positioned() && self.z_index.is_some())
+            || self.opacity < 1.0
+            || self.filter.is_some()
     }
 
     /// The baseline of the last line of text in the box, if it has any:

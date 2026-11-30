@@ -12,7 +12,8 @@ use crate::background::{
 use crate::color::{SpecifiedColor, parse_color};
 use crate::custom::UnparsedValue;
 use crate::effects::{
-    Corner, SpecifiedRadius, SpecifiedShadow, parse_border_radius, parse_box_shadow, parse_corner,
+    Corner, FilterFunction, SpecifiedRadius, SpecifiedShadow, parse_border_radius,
+    parse_box_shadow, parse_corner, parse_filter,
 };
 use crate::values::{Appearance, BoxSizing, appearance_keyword, box_sizing_keyword};
 use crate::values::{
@@ -82,6 +83,7 @@ pub(crate) enum LonghandId {
     ColumnGap,
     BorderRadius(Corner),
     BoxShadow,
+    Filter,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -89,7 +91,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 72;
+    pub(crate) const COUNT: usize = 73;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -169,6 +171,7 @@ impl LonghandId {
             Self::BorderRadius(Corner::BottomRight),
             Self::BorderRadius(Corner::BottomLeft),
             Self::BoxShadow,
+            Self::Filter,
         ]
     };
 
@@ -227,6 +230,7 @@ impl LonghandId {
             Self::ColumnGap => 66,
             Self::BorderRadius(corner) => 67 + corner as usize,
             Self::BoxShadow => 71,
+            Self::Filter => 72,
         }
     }
 
@@ -306,6 +310,8 @@ pub(crate) enum SpecifiedValue {
     Radius(SpecifiedRadius),
     /// `box-shadow`: empty for `none`.
     BoxShadow(Arc<[SpecifiedShadow]>),
+    /// `filter`: empty for `none`.
+    Filter(Arc<[FilterFunction]>),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -363,6 +369,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
             Some(Corner::ALL.map(L::BorderRadius).to_vec())
         }
         "box-shadow" | "-webkit-box-shadow" | "-moz-box-shadow" => one(L::BoxShadow),
+        "filter" | "-webkit-filter" => one(L::Filter),
         "width" => one(L::Width),
         "height" => one(L::Height),
         "font-size" => one(L::FontSize),
@@ -646,6 +653,7 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
         L::Float => SpecifiedValue::Float(parse_keyword(input, float_keyword)?),
         L::BorderRadius(_) => SpecifiedValue::Radius(parse_corner(input)?),
         L::BoxShadow => SpecifiedValue::BoxShadow(parse_box_shadow(input)?.into()),
+        L::Filter => SpecifiedValue::Filter(parse_filter(input)?.into()),
         L::Clear => SpecifiedValue::Clear(parse_keyword(input, clear_keyword)?),
         L::Content => SpecifiedValue::Content(parse_content(input)?),
         L::ColumnWidth => length(

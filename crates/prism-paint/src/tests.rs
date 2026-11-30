@@ -30,7 +30,10 @@ fn boxes_paint_backgrounds_then_borders_then_text() {
             DisplayItem::Glyphs(_) => "glyphs",
             DisplayItem::Ellipse { .. } => "ellipse",
             DisplayItem::TextDecoration { .. } => "decoration",
-            DisplayItem::PushClip(_) | DisplayItem::PushOpacity(_) | DisplayItem::Pop => "layer",
+            DisplayItem::PushClip(_)
+            | DisplayItem::PushOpacity(_)
+            | DisplayItem::Filter(_)
+            | DisplayItem::Pop => "layer",
             DisplayItem::Image { .. } => "image",
             DisplayItem::Gradient { .. } => "gradient",
             DisplayItem::Polyline { .. } => "polyline",
@@ -247,6 +250,34 @@ fn shadows_go_under_and_inside_boxes() {
         unreachable!()
     };
     assert!(list.items[shadows[1].0].bounds().bottom() > clip.rect.bottom() + 1.0);
+    let mut scene = Scene::new();
+    list.paint(&mut scene, Affine::IDENTITY);
+}
+
+#[test]
+fn filters_apply_to_a_group() {
+    let list = list(
+        "<p>before</p><div style='filter: invert(1) opacity(0.5); opacity: 0.8'>x</div><p>after</p>",
+    );
+    let push = list
+        .items
+        .iter()
+        .position(|item| matches!(item, DisplayItem::PushOpacity(_)))
+        .unwrap();
+    // The group fades by opacity and the filter's opacity() together.
+    let DisplayItem::PushOpacity(alpha) = list.items[push] else {
+        unreachable!()
+    };
+    assert!((alpha - 0.4).abs() < 1e-6);
+    // The filter applies to the group's content, then the group closes.
+    let filter = list
+        .items
+        .iter()
+        .position(|item| matches!(item, DisplayItem::Filter(_)))
+        .unwrap();
+    assert!(push < filter);
+    assert!(matches!(list.items[push + 1], DisplayItem::Glyphs(_)));
+    assert!(matches!(list.items[filter + 1], DisplayItem::Pop));
     let mut scene = Scene::new();
     list.paint(&mut scene, Affine::IDENTITY);
 }

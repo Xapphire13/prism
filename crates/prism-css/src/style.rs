@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 use crate::Color;
 use crate::background::{BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize};
 use crate::custom::CustomProperties;
-use crate::effects::{BoxShadow, CornerRadius};
+use crate::effects::{BoxShadow, CornerRadius, FilterFunction};
 use crate::values::{Appearance, BoxSizing, Clear, Float};
 use crate::values::{
     BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
@@ -101,6 +101,9 @@ pub struct ComputedStyle {
     pub border_radius: [CornerRadius; 4],
     /// The box's shadows, top first.
     pub box_shadow: Arc<[BoxShadow]>,
+    /// The filter functions applied to the element and its content, in
+    /// order; empty for `none`.
+    pub filter: Arc<[FilterFunction]>,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -162,6 +165,7 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
         y: LengthPercentage::Px(0.0),
     }; 4],
     box_shadow: Arc::new([]),
+    filter: Arc::new([]),
     custom_properties: CustomProperties::empty(),
 });
 

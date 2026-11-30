@@ -6,13 +6,14 @@
 //! offset and scale.
 
 mod background;
+mod filter;
 mod rounded;
 mod shadow;
 
 use fernui_core::vello::kurbo::{Affine, BezPath, Cap, Circle, Line, Point, Stroke};
 use fernui_core::vello::peniko::{self, Fill};
 use fernui_core::vello::{self, Scene};
-use prism_css::{BackgroundImage, BoxShadow};
+use prism_css::{BackgroundImage, BoxShadow, FilterFunction};
 use prism_css::{BorderSide, BorderStyle, Color, Edges, TextDecorationStyle};
 use prism_dom::Url;
 use prism_image::Image;
@@ -76,6 +77,10 @@ pub enum DisplayItem {
     /// Composites what follows, until the matching [`DisplayItem::Pop`],
     /// with this opacity.
     PushOpacity(f32),
+    /// Applies filter functions to what's been drawn since the last
+    /// [`DisplayItem::PushOpacity`], before the matching
+    /// [`DisplayItem::Pop`] composites it.
+    Filter(std::sync::Arc<[FilterFunction]>),
     Pop,
     /// A linear gradient filling `rect`, from `start` to `end`, with
     /// stops at offsets from 0 to 1 along that line.
@@ -152,7 +157,9 @@ impl DisplayItem {
                 outset(Rect::new(left, top, right - left, bottom - top), *width)
             }
             // Layers must always pair up, so they're never left out.
-            Self::PushClip(_) | Self::PushOpacity(_) | Self::Pop => Rect::new(-1e9, -1e9, 2e9, 2e9),
+            Self::PushClip(_) | Self::PushOpacity(_) | Self::Filter(_) | Self::Pop => {
+                Rect::new(-1e9, -1e9, 2e9, 2e9)
+            }
         }
     }
 }
@@ -224,6 +231,7 @@ impl DisplayList {
                 PaintStep::Marker(marker) => list.push_marker(marker),
                 PaintStep::PushClip(clip) => list.items.push(DisplayItem::PushClip(clip)),
                 PaintStep::PushOpacity(alpha) => list.items.push(DisplayItem::PushOpacity(alpha)),
+                PaintStep::Filter(filter) => list.items.push(DisplayItem::Filter(filter.into())),
                 PaintStep::Pop => list.items.push(DisplayItem::Pop),
             }
         }
@@ -696,6 +704,7 @@ impl DisplayList {
                     transform,
                     &kurbo_rect(Rect::new(-1e7, -1e7, 2e7, 2e7)),
                 ),
+                DisplayItem::Filter(functions) => filter::paint(scene, transform, functions),
                 DisplayItem::Pop => scene.pop_layer(),
                 DisplayItem::TextDecoration { rect, color, style } => {
                     paint_decoration(scene, transform, *rect, *color, *style);

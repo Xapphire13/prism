@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Filters</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  .row { margin: 0 0 16px; }
+  figure { display: inline-block; vertical-align: top; margin: 0 14px 0 0; text-align: center; font-size: 12px; }
+  figure img { display: block; width: 90px; height: 75px; margin: 0 0 4px; }
+  .card { display: inline-block; vertical-align: top; width: 120px; padding: 8px; margin: 0 14px 0 0;
+    background: #e3f2fd; border: 2px solid #1565c0; color: #0d47a1; font-size: 13px; }
+  .card b { color: #c62828; }
+  .dark { background: #111; padding: 12px; display: inline-block; }
+  .dark img { display: block; width: 160px; height: 80px; filter: url('data:image/svg+xml;charset=utf-8,<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feColorMatrix type="matrix" values="-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0"/></filter></svg>#f'); -webkit-filter: invert(100%); filter: invert(100%); }
+</style>
+</head>
+<body>
+<h1>Filters</h1>
+<p class="intro"><code>filter</code> on images and boxes. Each caption names the filter.</p>
+<div class="row">
+  <figure><img src="images/planet.png" alt="">none</figure>
+  <figure><img src="images/planet.png" alt="" style="filter: invert(1)">invert(1)</figure>
+  <figure><img src="images/planet.png" alt="" style="filter: invert(50%)">invert(50%)</figure>
+  <figure><img src="images/planet.png" alt="" style="filter: grayscale(1)">grayscale(1)</figure>
+  <figure><img src="images/planet.png" alt="" style="filter: brightness(0.5)">brightness(0.5)</figure>
+  <figure><img src="images/planet.png" alt="" style="filter: brightness(1.6)">brightness(1.6)</figure>
+  <figure><img src="images/planet.png" alt="" style="filter: opacity(0.4)">opacity(0.4)</figure>
+</div>
+<div class="row">
+  <div class="card">A card with <b>bold red</b> text, unfiltered.</div>
+  <div class="card" style="filter: invert(1)">The same card, <b>inverted</b> with its text.</div>
+  <div class="card" style="filter: grayscale(100%) brightness(0.8)">Gray, then <b>darker</b>.</div>
+  <div class="card" style="filter: saturate(0.3)">Saturation <b>reduced</b>.</div>
+</div>
+<div class="row"><div class="dark"><img src="images/badge.svg" alt=""></div> A dark logo on black, inverted to show up as Wikipedia's dark mode does.</div>
+</body>
+</html>
