@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use prism_css::{ComputedStyle, Display, Float, ListStyleType, Styles, WhiteSpace};
+use prism_css::{ComputedStyle, Display, Float, ListStyleType, PseudoElement, Styles, WhiteSpace};
 use prism_dom::{Document, Element, NodeData, NodeId, Url};
 
 use crate::fragment::TextDecorations;
@@ -189,6 +189,7 @@ impl<'a> Builder<'a> {
             };
         }
         let mut children = Vec::new();
+        children.extend(self.pseudo(node, PseudoElement::Before, decorations));
         let mut ordinal = list_start(self.document, node);
         for child in self.document.children(node) {
             match &self.document.node(child).data {
@@ -283,6 +284,7 @@ impl<'a> Builder<'a> {
             }
         }
 
+        children.extend(self.pseudo(node, PseudoElement::After, decorations));
         let only_out_of_flow = children.iter().all(|c| match c {
             Child::Inline(item) => {
                 matches!(item, InlineItem::OutOfFlow(_) | InlineItem::Float(_))
@@ -371,6 +373,16 @@ impl<'a> Builder<'a> {
     ) -> InlineItem<'a> {
         let decorations = outer.with(style);
         let mut children = Vec::new();
+        let generated = |builder: &Self, pseudo| {
+            builder
+                .pseudo(node, pseudo, decorations)
+                .map(|child| match child {
+                    Child::Inline(item) => item,
+                    // A block in an inline element is laid out as one unit.
+                    Child::Block(block) => InlineItem::Atomic(block),
+                })
+        };
+        children.extend(generated(self, PseudoElement::Before));
         for child in self.document.children(node) {
             match &self.document.node(child).data {
                 NodeData::Text(text) => children.push(InlineItem::Text(Cow::Borrowed(text))),
@@ -421,12 +433,65 @@ impl<'a> Builder<'a> {
                 _ => {}
             }
         }
+        children.extend(generated(self, PseudoElement::After));
         InlineItem::Span {
             node,
             style,
             decorations,
             children,
         }
+    }
+
+    /// The box `node`'s `pseudo` pseudo-element generates, if any, inside
+    /// boxes decorated with `outer`.
+    fn pseudo(
+        &self,
+        node: NodeId,
+        pseudo: PseudoElement,
+        outer: TextDecorations,
+    ) -> Option<Child<'a>> {
+        let style = self.styles.pseudo(node, pseudo)?;
+        let text = style.content.as_deref().unwrap_or_default();
+        // Only white space generates no line.
+        let blank = is_collapsible_space(&InlineItem::Text(Cow::Borrowed(text)), style.white_space);
+        let items = || {
+            if blank {
+                Vec::new()
+            } else {
+                vec![InlineItem::Text(Cow::Borrowed(text))]
+            }
+        };
+        let block = |decorations| {
+            Box::new(BlockBox {
+                // Generated content belongs to its element, which hit-testing
+                // finds around it.
+                node: None,
+                control: None,
+                style: Cow::Borrowed(style),
+                contents: Contents::Inline(items()),
+                marker: None,
+                decorations,
+            })
+        };
+        Some(if style.position.is_out_of_flow() {
+            Child::Inline(InlineItem::OutOfFlow(block(TextDecorations::NONE)))
+        } else if style.float != Float::None {
+            Child::Inline(InlineItem::Float(block(TextDecorations::NONE)))
+        } else {
+            match style.display {
+                Display::None => return None,
+                Display::Block | Display::ListItem => Child::Block(block(outer.with(style))),
+                Display::InlineBlock => {
+                    Child::Inline(InlineItem::Atomic(block(TextDecorations::NONE)))
+                }
+                Display::Inline => Child::Inline(InlineItem::Span {
+                    node,
+                    style,
+                    decorations: outer.with(style),
+                    children: items(),
+                }),
+            }
+        })
     }
 
     /// What `node` shows if it's a replaced element.

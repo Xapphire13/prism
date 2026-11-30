@@ -86,6 +86,9 @@ pub struct ComputedStyle {
     /// `none` for absolutely positioned boxes, whatever was specified.
     pub float: Float,
     pub clear: Clear,
+    /// For `::before` and `::after`: the text they generate, or `None` for
+    /// none.
+    pub content: Option<Arc<str>>,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -138,6 +141,7 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     appearance: Appearance::Auto,
     float: Float::None,
     clear: Clear::None,
+    content: None,
     custom_properties: CustomProperties::empty(),
 });
 

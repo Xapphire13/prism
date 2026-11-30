@@ -73,6 +73,7 @@ pub(crate) enum LonghandId {
     Appearance,
     Float,
     Clear,
+    Content,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -80,7 +81,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 63;
+    pub(crate) const COUNT: usize = 64;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -151,6 +152,7 @@ impl LonghandId {
             Self::Appearance,
             Self::Float,
             Self::Clear,
+            Self::Content,
         ]
     };
 
@@ -203,6 +205,7 @@ impl LonghandId {
             Self::Appearance => 60,
             Self::Float => 61,
             Self::Clear => 62,
+            Self::Content => 63,
         }
     }
 
@@ -274,6 +277,8 @@ pub(crate) enum SpecifiedValue {
     Appearance(Appearance),
     Float(Float),
     Clear(Clear),
+    /// `content`: the text generated, or `None` for `normal` and `none`.
+    Content(Option<Arc<str>>),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -318,6 +323,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         "appearance" | "-webkit-appearance" | "-moz-appearance" => one(L::Appearance),
         "float" => one(L::Float),
         "clear" => one(L::Clear),
+        "content" => one(L::Content),
         "width" => one(L::Width),
         "height" => one(L::Height),
         "font-size" => one(L::FontSize),
@@ -558,6 +564,7 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
         L::Appearance => SpecifiedValue::Appearance(parse_keyword(input, appearance_keyword)?),
         L::Float => SpecifiedValue::Float(parse_keyword(input, float_keyword)?),
         L::Clear => SpecifiedValue::Clear(parse_keyword(input, clear_keyword)?),
+        L::Content => SpecifiedValue::Content(parse_content(input)?),
         L::MinWidth | L::MinHeight | L::MaxWidth | L::MaxHeight => {
             // `auto` for minimums and `none` for maximums both mean no
             // limit; content-based keywords count as no limit too.
@@ -646,6 +653,63 @@ fn parse_border_side(input: &mut Parser) -> Result<[SpecifiedValue; 3], ()> {
         SpecifiedValue::BorderStyle(style.unwrap_or(BorderStyle::None)),
         SpecifiedValue::Color(color.unwrap_or(SpecifiedColor::CurrentColor)),
     ])
+}
+
+/// `content`: `normal`, `none`, or the text of strings and quotes run
+/// together. Counters and `attr()` aren't supported, so they generate
+/// nothing; an alternative text after `/` is skipped.
+fn parse_content(input: &mut Parser) -> Result<Option<Arc<str>>, ()> {
+    if input
+        .try_parse(|i| {
+            let name = i.expect_ident_cloned()?;
+            match_ignore_ascii_case! { &name,
+                "normal" | "none" => Ok(()),
+                _ => Err(cssparser::ParseError::<()>::custom(())),
+            }
+        })
+        .is_ok()
+    {
+        input.expect_exhausted().map_err(|_| ())?;
+        return Ok(None);
+    }
+    let mut text = String::new();
+    let mut any = false;
+    while !input.is_exhausted() {
+        let token = input.next().map_err(|_| ())?.clone();
+        match token {
+            cssparser::Token::QuotedString(s) => text.push_str(&s),
+            cssparser::Token::Ident(ref name) => match_ignore_ascii_case! { name,
+                "open-quote" => text.push('\u{201c}'),
+                "close-quote" => text.push('\u{201d}'),
+                "no-open-quote" | "no-close-quote" => {},
+                _ => return Err(()),
+            },
+            cssparser::Token::Function(ref name) => {
+                match_ignore_ascii_case! { name,
+                    "counter" | "counters" | "attr" | "url" => {},
+                    _ => return Err(()),
+                }
+                input
+                    .parse_nested_block(|i| {
+                        while i.next().is_ok() {}
+                        Ok::<_, cssparser::ParseError<()>>(())
+                    })
+                    .map_err(|_| ())?;
+            }
+            cssparser::Token::UnquotedUrl(_) => {}
+            cssparser::Token::Delim('/') => {
+                // The alternative text for speech.
+                while input.next().is_ok() {}
+                break;
+            }
+            _ => return Err(()),
+        }
+        any = true;
+    }
+    if !any {
+        return Err(());
+    }
+    Ok(Some(text.into()))
 }
 
 /// A comma-separated list of `parse`'s values, one per layer.

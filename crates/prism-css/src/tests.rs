@@ -59,9 +59,11 @@ fn parses_rules_and_skips_unknown_at_rules() {
 fn drops_invalid_selectors_and_unsupported_pseudo_classes() {
     let sheet = Stylesheet::parse(
         "p::nope { color: red } a:focus-visible { color: red } p::before { color: red } \
-         p:first-child, p:not(.x) { color: red } a:hover, a:active { color: red }",
+         p:first-child, p:not(.x) { color: red } a:hover, a:active { color: red } \
+         p::first-line { color: red }",
     );
-    assert_eq!(sheet.len(), 2);
+    // `::before` is supported now; `::nope` and `::first-line` aren't.
+    assert_eq!(sheet.len(), 3);
 }
 
 #[test]
@@ -1518,4 +1520,40 @@ fn closed_dialogs_are_hidden() {
     assert_eq!(style_of(html, "closed").display, Display::None);
     assert_eq!(style_of(html, "open").display, Display::Block);
     assert_eq!(style_of(html, "open").position, Position::Absolute);
+}
+
+// Pseudo-elements.
+
+#[test]
+fn computes_before_and_after_styles() {
+    let html = "<!DOCTYPE html><style>
+        p { color: red }
+        #t::before { content: '[' open-quote; font-weight: bold }
+        #t:after { content: counter(x) '\u{2022}' / 'bullet'; display: inline-block }
+        #none::before { content: none } #none::after { color: blue }
+        .clearfix::after { content: ' '; display: table; clear: both }
+        #hidden::before { content: 'x'; display: none }
+        </style><body><p id=t>x</p><p id=none>y</p><div id=c class=clearfix></div><p id=hidden>z</p>";
+    let document = Document::parse_html(html);
+    let styles = compute_styles(&document);
+    let id = |name| document.element_by_id(name).unwrap();
+    let before = styles.pseudo(id("t"), PseudoElement::Before).unwrap();
+    assert_eq!(before.content.as_deref(), Some("[\u{201c}"));
+    assert_eq!(before.font_weight, FontWeight::BOLD);
+    // Inherits from its element.
+    assert_eq!(before.color, Color::rgb(255, 0, 0));
+    let after = styles.pseudo(id("t"), PseudoElement::After).unwrap();
+    assert_eq!(after.content.as_deref(), Some("\u{2022}"));
+    assert_eq!(after.display, Display::InlineBlock);
+    // No content, no pseudo-element.
+    assert!(styles.pseudo(id("none"), PseudoElement::Before).is_none());
+    assert!(styles.pseudo(id("none"), PseudoElement::After).is_none());
+    let clearfix = styles.pseudo(id("c"), PseudoElement::After).unwrap();
+    assert_eq!(
+        (clearfix.display, clearfix.clear),
+        (Display::Block, Clear::Both)
+    );
+    assert!(styles.pseudo(id("hidden"), PseudoElement::Before).is_none());
+    // The element itself isn't styled by pseudo-element rules.
+    assert_eq!(styles[id("t")].font_weight, FontWeight::NORMAL);
 }

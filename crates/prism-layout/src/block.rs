@@ -470,14 +470,18 @@ impl BlockLayout<'_> {
                         (Some(a), Some(b)) => Some(a.max(b)),
                         (a, b) => a.or(b),
                     };
+                    let mut has_clearance = false;
                     let y = match cleared {
                         Some(cleared) if cleared > y => {
                             at_top = false;
+                            has_clearance = true;
                             cleared
                         }
                         _ => y,
                     };
-                    if !laid.collapses_through {
+                    // A box with clearance doesn't let margins collapse
+                    // through it, even when it's empty.
+                    if !laid.collapses_through || has_clearance {
                         cursor = y + laid.fragment.border_rect.height;
                         pending = laid.margin_bottom;
                         empty = false;

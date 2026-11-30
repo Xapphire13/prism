@@ -14,7 +14,9 @@ use crate::custom::{
 use crate::media::{Media, MediaQueryList};
 use crate::properties::{CssWideKeyword, LonghandId, SpecifiedValue, parse_property};
 use crate::rule_index::RuleIndex;
-use crate::selector::{ElementState, Matcher, StateTested, ancestor_hashes};
+use crate::selector::{
+    ElementState, Matcher, PseudoElement, StateTested, ancestor_hashes, has_pseudo_element,
+};
 use crate::style::ComputedStyle;
 use crate::stylesheet::{DeclarationBlock, StyleRule, Stylesheet, parse_declarations};
 use crate::values::{
@@ -44,6 +46,19 @@ pub struct Styles {
     tested: StateTested,
     /// The media queries of the rules, each with whether it matched.
     media_queries: Vec<(Arc<MediaQueryList>, bool)>,
+    /// Elements' `::before` and `::after` pseudo-elements that generate a
+    /// box, to indexes in `styles`.
+    pseudos: HashMap<(NodeId, PseudoElement), usize>,
+}
+
+impl Styles {
+    /// The style of `id`'s `pseudo` pseudo-element, if it generates a box:
+    /// some rule gives it `content` other than `none`.
+    pub fn pseudo(&self, id: NodeId, pseudo: PseudoElement) -> Option<&ComputedStyle> {
+        self.pseudos
+            .get(&(id, pseudo))
+            .map(|&index| &self.styles[index])
+    }
 }
 
 impl Styles {
@@ -240,14 +255,18 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
                     &element.name.local,
                     &mut candidates,
                 );
-                let candidates = candidates.iter().map(|&number| {
-                    let (origin, rule) = rules[number as usize];
-                    (origin, rule, &*hashes[number as usize])
-                });
+                let candidates: Vec<_> = candidates
+                    .iter()
+                    .map(|&number| {
+                        let (origin, rule) = rules[number as usize];
+                        (origin, rule, &*hashes[number as usize])
+                    })
+                    .collect();
                 let cascaded = cascade(
                     &mut matcher,
-                    candidates,
+                    candidates.iter().copied(),
                     id,
+                    None,
                     hints.as_ref(),
                     inline.as_ref(),
                 );
@@ -263,8 +282,36 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
                 if is_root {
                     root_font_size = style.font_size;
                 }
-                styles.nodes.insert(id, styles.styles.len());
+                let index = styles.styles.len();
+                styles.nodes.insert(id, index);
                 styles.styles.push(style);
+                // Pseudo-elements, if a rule might select one.
+                if candidates
+                    .iter()
+                    .any(|(_, rule, _)| has_pseudo_element(&rule.selectors))
+                {
+                    for pseudo in [PseudoElement::Before, PseudoElement::After] {
+                        let cascaded = cascade(
+                            &mut matcher,
+                            candidates.iter().copied(),
+                            id,
+                            Some(pseudo),
+                            None,
+                            None,
+                        );
+                        let style = compute(
+                            &cascaded,
+                            &styles.styles[index],
+                            root_font_size,
+                            false,
+                            base_url.as_ref(),
+                        );
+                        if style.content.is_some() && style.display != Display::None {
+                            styles.pseudos.insert((id, pseudo), styles.styles.len());
+                            styles.styles.push(style);
+                        }
+                    }
+                }
                 matcher.push_ancestor(id);
                 ancestors.push(id);
             }
@@ -351,6 +398,7 @@ fn cascade<'a>(
     matcher: &mut Matcher,
     rules: impl Iterator<Item = (Origin, &'a StyleRule, &'a [AncestorHashes])>,
     id: NodeId,
+    pseudo: Option<PseudoElement>,
     hints: Option<&'a DeclarationBlock>,
     inline: Option<&'a DeclarationBlock>,
 ) -> Cascaded<'a> {
@@ -361,7 +409,11 @@ fn cascade<'a>(
     // specificity, so any author rule beats them.
     matched.extend(hints.map(|hints| (Origin::Author, 0, hints)));
     for (origin, rule, hashes) in rules {
-        if let Some(specificity) = matcher.matches(&rule.selectors, hashes, id) {
+        let specificity = match pseudo {
+            None => matcher.matches(&rule.selectors, hashes, id),
+            Some(pseudo) => matcher.matches_pseudo(&rule.selectors, hashes, id, pseudo),
+        };
+        if let Some(specificity) = specificity {
             matched.push((origin, specificity, &rule.declarations));
         }
     }
@@ -678,6 +730,7 @@ impl Context<'_> {
             }
             (L::Float, SpecifiedValue::Float(float)) => style.float = *float,
             (L::Clear, SpecifiedValue::Clear(clear)) => style.clear = *clear,
+            (L::Content, SpecifiedValue::Content(content)) => style.content = content.clone(),
             (L::MinWidth, SpecifiedValue::Length(length)) => {
                 style.min_width = self.length_percentage_auto(style, *length);
             }
@@ -773,5 +826,6 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::Appearance => style.appearance = source.appearance,
         L::Float => style.float = source.float,
         L::Clear => style.clear = source.clear,
+        L::Content => style.content = source.content.clone(),
     }
 }

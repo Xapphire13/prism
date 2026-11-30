@@ -108,17 +108,28 @@ impl selectors::parser::NonTSPseudoClass for PseudoClass {
     }
 }
 
-/// Pseudo-elements, none of which are supported yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PseudoElement {}
+/// The pseudo-elements Prism supports: generated content before and
+/// after an element's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PseudoElement {
+    Before,
+    After,
+}
 
 impl ToCss for PseudoElement {
-    fn to_css<W: fmt::Write>(&self, _dest: &mut W) -> fmt::Result {
-        match *self {}
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        dest.write_str(match self {
+            Self::Before => "::before",
+            Self::After => "::after",
+        })
     }
 }
 
-impl selectors::parser::PseudoElement for PseudoElement {}
+impl selectors::parser::PseudoElement for PseudoElement {
+    fn is_before_or_after(&self) -> bool {
+        true
+    }
+}
 
 impl selectors::SelectorImpl for Impl {
     type ExtraMatchingData<'a> = ();
@@ -142,6 +153,19 @@ impl<'i> selectors::Parser<'i> for SelectorParser {
 
     fn parse_is_and_where(&self) -> bool {
         true
+    }
+
+    fn parse_pseudo_element(
+        &self,
+        name: &str,
+    ) -> Result<PseudoElement, cssparser::ParseError<SelectorParseErrorKind>> {
+        match name.to_ascii_lowercase().as_str() {
+            "before" => Ok(PseudoElement::Before),
+            "after" => Ok(PseudoElement::After),
+            _ => Err(cssparser::ParseError::custom(
+                SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
+            )),
+        }
     }
 
     fn parse_non_ts_pseudo_class(
@@ -361,7 +385,10 @@ impl selectors::Element for ElementRef<'_> {
         pseudo_element: &PseudoElement,
         _context: &mut MatchingContext<Impl>,
     ) -> bool {
-        match *pseudo_element {}
+        // Elements aren't pseudo-elements; those are matched in their own
+        // mode, by `Matcher::matches_pseudo`.
+        let _ = pseudo_element;
+        false
     }
 
     fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {}
@@ -509,6 +536,47 @@ impl<'a> Matcher<'a> {
             .map(|(_, selector)| selector.specificity())
             .max()
     }
+}
+
+impl Matcher<'_> {
+    /// Like [`matches`](Self::matches), for the pseudo-element `pseudo` of
+    /// the element `id`: the highest specificity of the selectors in `list`
+    /// that select it.
+    pub(crate) fn matches_pseudo(
+        &mut self,
+        list: &Selectors,
+        hashes: &[AncestorHashes],
+        id: NodeId,
+        pseudo: PseudoElement,
+    ) -> Option<u32> {
+        let element = ElementRef::new(self.document, id, &self.state)?;
+        let quirks = self.quirks_mode();
+        let mut context = MatchingContext::new(
+            MatchingMode::ForStatelessPseudoElement,
+            Some(&self.ancestors),
+            &mut self.caches,
+            quirks,
+            NeedsSelectorFlags::No,
+            MatchingForInvalidation::No,
+        );
+        list.slice()
+            .iter()
+            .enumerate()
+            .filter(|(_, selector)| selector.pseudo_element() == Some(&pseudo))
+            .filter(|&(i, selector)| {
+                let hashes = Some(&hashes[i]);
+                selectors::matching::matches_selector(selector, 0, hashes, element, &mut context)
+            })
+            .map(|(_, selector)| selector.specificity())
+            .max()
+    }
+}
+
+/// Whether any selector in `list` selects a pseudo-element.
+pub(crate) fn has_pseudo_element(list: &Selectors) -> bool {
+    list.slice()
+        .iter()
+        .any(|selector| selector.pseudo_element().is_some())
 }
 
 /// The ancestor hashes of each selector in `list`, in order, for

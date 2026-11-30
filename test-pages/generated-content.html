@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Generated content</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .quote::before { content: open-quote; color: #1565c0; font-size: 1.4em; }
+  .quote::after { content: close-quote; color: #1565c0; font-size: 1.4em; }
+  .note::before { content: "Note: "; font-weight: bold; color: #e65100; }
+  .crumbs span + span::before { content: " › "; color: #999; }
+  .links a::after { content: "\2022"; display: inline-block; margin: 0 8px; color: #999; }
+  .links a:last-child::after { display: none; }
+  .badge::after { content: "new"; display: inline-block; margin-left: 6px; padding: 0 5px; font-size: 11px;
+                  background: #2e7d32; color: white; }
+  .clearfix::after { content: " "; display: table; clear: both; }
+  .tile { float: left; width: 80px; height: 40px; margin: 0 8px 8px 0; background: #c8e6c9; }
+  .box { background: #fff8e1; border: 1px solid #ffcc80; padding: 8px; }
+</style>
+</head>
+<body>
+<h1>Generated content</h1>
+<p class="intro"><code>::before</code> and <code>::after</code> add text and boxes the page doesn't hold.</p>
+
+<section>
+  <h2>Text</h2>
+  <p class="quote">Quotation marks come from open-quote and close-quote.</p>
+  <p class="note">the word “Note:” comes from a <code>::before</code>.</p>
+  <p class="crumbs"><span>Home</span><span>Docs</span><span>Generated content</span></p>
+</section>
+
+<section>
+  <h2>Boxes</h2>
+  <p class="links"><a href="#">Licence</a><a href="#">Terms</a><a href="#">Privacy</a></p>
+  <p><span class="badge">A feature</span> with a badge after it.</p>
+  <div class="box clearfix"><div class="tile"></div><div class="tile"></div>
+    The yellow box holds its floated tiles, thanks to a clearfix <code>::after</code>.</div>
+</section>
+</body>
+</html>

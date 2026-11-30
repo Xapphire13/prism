@@ -924,6 +924,7 @@ mod tests {
             "inline-block",
             "form-controls",
             "floats",
+            "generated-content",
         ] {
             let (pixels, width, height) = render(name);
             assert!(height > 300, "{name} is only {height}px tall");

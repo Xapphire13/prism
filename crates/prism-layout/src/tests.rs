@@ -1210,3 +1210,37 @@ fn formatting_contexts_too_wide_to_fit_move_below_floats() {
     );
     assert_eq!(rect(laid.get("bfc")), (0.0, 30.0, 100.0, 10.0));
 }
+
+// Generated content.
+
+#[test]
+fn clearfix_pseudo_elements_contain_floats() {
+    let laid = Laid::new(
+        &page(
+            ".f { float: left; width: 50px; height: 30px } .clearfix::after { content: ' '; display: table; clear: both }",
+            "<div id=plain><div class=f></div></div><div id=fixed class=clearfix><div class=f></div></div>",
+        ),
+        300.0,
+    );
+    assert_eq!(laid.get("plain").border_rect.height, 0.0);
+    assert_eq!(laid.get("fixed").border_rect.height, 30.0);
+}
+
+#[test]
+fn generated_text_adds_to_lines() {
+    let html = |css: &str| {
+        page(
+            &format!("p {{ margin: 0; font-size: 10px }} {css}"),
+            "<p id=p><span id=s>word</span></p>",
+        )
+    };
+    let width = |css: &str| {
+        let laid = Laid::new(&html(css), 400.0);
+        laid.text("p").layout.width()
+    };
+    let plain = width("");
+    let before = width("#s::before { content: 'more ' }");
+    let both = width("#s::before { content: 'more ' } #s::after { content: ' and more' }");
+    assert!(before > plain + 10.0, "{plain} {before}");
+    assert!(both > before + 20.0, "{before} {both}");
+}

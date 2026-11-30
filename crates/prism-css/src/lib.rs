@@ -30,7 +30,7 @@ pub use cascade::{
 pub use color::Color;
 pub use custom::CustomProperties;
 pub use media::{ColorScheme, Media};
-pub use selector::ElementState;
+pub use selector::{ElementState, PseudoElement};
 pub use style::ComputedStyle;
 pub use stylesheet::Stylesheet;
 pub use values::{
