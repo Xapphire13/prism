@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Positioning</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  /* Each check is a red bar that positioning must cover or hide, leaving green. */
+  .check { position: relative; height: 32px; margin: 4px 0; background: #c62828; color: white; }
+  .label { position: absolute; left: 10px; top: 7px; z-index: 5; }
+  .cover { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: #2e7d32; }
+
+  #shift .cover { position: relative; height: 32px; top: 0; left: 0; }
+  #percent .cover { left: 50%; } #percent .half { position: absolute; left: 0; top: 0; width: 50%; height: 100%; background: #2e7d32; }
+  #z .under { position: absolute; inset: 0; background: #c62828; z-index: 1; }
+  #z .cover { z-index: 2; }
+  #negative { position: relative; z-index: 0; }
+  #negative .cover { z-index: 1; }
+  #negative .under { position: absolute; inset: 0; background: #c62828; z-index: -1; }
+  #order .late { position: absolute; inset: 0; background: #2e7d32; }
+  #order .early { position: absolute; inset: 0; background: #c62828; }
+  #clip { overflow: hidden; }
+  #clip .cover { position: static; height: 32px; }
+  #clip .spill { height: 100px; background: #c62828; }
+  #hidden { visibility: hidden; height: 32px; }
+  #hidden .cover, #hidden .label { visibility: visible; }
+  #fade .cover { opacity: 0.999; }
+  #static .cover { position: absolute; top: auto; left: auto; right: auto; bottom: auto; width: 100%; height: 32px; }
+  #shrink .cover { left: auto; right: 0; width: auto; }
+  #shrink .text { padding: 0 6px; white-space: nowrap; }
+  #shrink .fill { position: absolute; inset: 0; right: 60px; background: #2e7d32; }
+
+  .tag { position: relative; top: -6px; background: #fff3e0; color: #e65100; padding: 0 4px; }
+  .corner { position: absolute; right: 16px; top: 12px; background: #1565c0; color: white; padding: 2px 8px; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Positioning</h1>
+<p class="intro">Every bar should be solid green with a white label. A red edge or red bar means something
+isn't positioned, clipped or layered as it should be.</p>
+
+<section>
+  <h2>Offsets</h2>
+  <div class="check" id="cover"><div class="cover"></div><span class="label">absolute, inset 0, covers its containing block</span></div>
+  <div class="check" id="shift"><div class="cover"></div><span class="label">relative boxes stay in flow</span></div>
+  <div class="check" id="percent"><div class="half"></div><div class="cover"></div><span class="label">left: 50% plus a 50%-wide box meet in the middle</span></div>
+  <div class="check" id="static"><div class="cover"></div><span class="label">no offsets: the static position</span></div>
+  <div class="check" id="shrink"><div class="fill"></div><div class="cover"><span class="text">shrink to fit, right: 0</span></div><span class="label"></span></div>
+</section>
+
+<section>
+  <h2>Layers and clipping</h2>
+  <div class="check" id="z"><div class="cover"></div><div class="under"></div><span class="label">z-index 2 paints over z-index 1, though earlier</span></div>
+  <div class="check" id="negative"><div class="under"></div><div class="cover"></div><span class="label">z-index -1 paints under its stacking context's content</span></div>
+  <div class="check" id="order"><div class="early"></div><div class="late"></div><span class="label">equal z-index: later in the tree paints on top</span></div>
+  <div class="check" id="clip"><div class="cover"></div><div class="spill"></div><span class="label">overflow: hidden clips what spills out</span></div>
+  <div class="check" id="hidden"><div class="cover"></div><span class="label">visibility: hidden hides the red, not the visible green</span></div>
+  <div class="check" id="fade"><div class="cover"></div><span class="label">an opacity group still paints (at 99.9%)</span></div>
+</section>
+
+<section style="position: relative">
+  <h2>Inline</h2>
+  <p>A relatively positioned span <span class="tag">sits 6px higher</span> than the text around it, and a blue
+  label is pinned to this section's top right corner.</p>
+  <span class="corner">top right</span>
+</section>
+</body>
+</html>

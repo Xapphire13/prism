@@ -854,6 +854,11 @@ mod tests {
     }
 
     #[test]
+    fn positioning_page_is_all_green() {
+        assert_bars_green("positioning", 11);
+    }
+
+    #[test]
     fn renders_every_test_page() {
         for name in [
             "inheritance",

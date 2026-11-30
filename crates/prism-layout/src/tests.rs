@@ -560,3 +560,216 @@ fn decorations_propagate_into_blocks_but_not_markers() {
     let laid = Laid::new(&page("", "<p id=p>plain</p>"), 400.0);
     assert!(decorations_at(laid.text("p"), 2.0).is_empty());
 }
+
+// Positioning.
+
+fn rect(b: &BoxFragment) -> (f32, f32, f32, f32) {
+    let r = b.border_rect;
+    (r.x, r.y, r.width, r.height)
+}
+
+#[test]
+fn relative_boxes_move_without_moving_others() {
+    let laid = Laid::new(
+        &page(
+            "div { height: 10px } #r { position: relative; left: 5px; top: -3px; right: 99px }",
+            "<div id=a></div><div id=r></div><div id=b></div>",
+        ),
+        200.0,
+    );
+    assert_eq!(rect(laid.get("r")), (5.0, 7.0, 200.0, 10.0));
+    assert_eq!(laid.get("b").border_rect.y, 20.0);
+    let laid = Laid::new(
+        &page(
+            "#r { position: relative; right: 10%; bottom: 4px; height: 5px }",
+            "<div id=r></div>",
+        ),
+        200.0,
+    );
+    assert_eq!(rect(laid.get("r")).0, -20.0);
+    assert_eq!(rect(laid.get("r")).1, -4.0);
+}
+
+#[test]
+fn absolute_boxes_use_their_containing_block() {
+    let laid = Laid::new(
+        &page(
+            "#cb { position: relative; margin: 10px; padding: 5px; width: 100px; height: 60px; border: 1px solid }
+             #a { position: absolute; top: 0; right: 0; width: 20px; height: 10px }
+             #b { position: absolute; left: 10%; bottom: 10%; width: 30px; height: 6px; margin-left: 2px }
+             #c { position: absolute; top: 2px; bottom: 2px; left: 0; right: 0 }
+             #after { height: 7px }",
+            "<div id=cb><div id=a></div><div id=b></div><div id=c></div></div><div id=after></div>",
+        ),
+        300.0,
+    );
+    // The padding box is at (11, 11), 110 × 70.
+    assert_eq!(rect(laid.get("a")), (101.0, 11.0, 20.0, 10.0));
+    assert_eq!(
+        rect(laid.get("b")),
+        (11.0 + 11.0 + 2.0, 11.0 + 70.0 - 7.0 - 6.0, 30.0, 6.0)
+    );
+    assert_eq!(rect(laid.get("c")), (11.0, 13.0, 110.0, 66.0));
+    // Absolute boxes take no space in the flow.
+    assert_eq!(laid.get("after").border_rect.y, 10.0 + 72.0 + 10.0);
+}
+
+#[test]
+fn absolute_boxes_without_offsets_stay_at_their_static_position() {
+    let laid = Laid::new(
+        &page(
+            "#cb { position: relative; padding-left: 8px } .h { height: 20px }
+             #a { position: absolute; width: 5px; height: 5px }",
+            "<div id=cb><div class=h></div><div id=a></div><div class=h id=next></div></div>",
+        ),
+        300.0,
+    );
+    assert_eq!(rect(laid.get("a")), (8.0, 20.0, 5.0, 5.0));
+    assert_eq!(laid.get("next").border_rect.y, 20.0);
+}
+
+#[test]
+fn absolute_boxes_shrink_to_fit() {
+    let laid = Laid::new(
+        &page(
+            "#cb { position: relative; width: 400px; height: 100px }
+             #a { position: absolute; right: 0; top: 0; font-size: 10px }
+             #wide { position: absolute; left: 0; top: 0; padding: 0 3px }",
+            "<div id=cb><div id=a>hi</div><div id=wide>a long run of words that is wider than the box \
+             a long run of words that is wider than the box</div></div>",
+        ),
+        300.0,
+    );
+    let a = laid.get("a");
+    assert!(
+        a.border_rect.width > 5.0 && a.border_rect.width < 30.0,
+        "{a:?}"
+    );
+    assert!(approx(a.border_rect.right(), 400.0));
+    // Never wider than the containing block allows.
+    assert!(approx(laid.get("wide").border_rect.width, 400.0));
+}
+
+#[test]
+fn absolute_boxes_without_a_positioned_ancestor_use_the_viewport() {
+    let laid = Laid::new(
+        &page(
+            "#a { position: absolute; bottom: 0; right: 0; width: 10px; height: 10px }
+             #f { position: fixed; top: 5px; left: 5px; width: 1px; height: 1px }
+             #tall { position: absolute; top: 1000px; height: 50px }",
+            "<div><span id=a></span><div><div id=f></div></div></div><div id=tall></div>",
+        ),
+        300.0,
+    );
+    assert_eq!(rect(laid.get("a")), (290.0, 590.0, 10.0, 10.0));
+    assert_eq!(rect(laid.get("f")), (5.0, 5.0, 1.0, 1.0));
+    // The page is tall enough to scroll to positioned content.
+    assert!(approx(laid.layout.height, 1050.0));
+}
+
+#[test]
+fn absolute_boxes_in_inline_content_start_where_they_would_have() {
+    let laid = Laid::new(
+        &page(
+            "p { margin: 0; font-size: 20px; line-height: 30px } #a { position: absolute; width: 4px; height: 4px }",
+            "<p>first line<br>xx<span id=a></span>yy</p>",
+        ),
+        300.0,
+    );
+    let a = laid.get("a").border_rect;
+    assert!(approx(a.y, 30.0), "{a:?}");
+    assert!(a.x > 10.0 && a.x < 40.0, "{a:?}");
+}
+
+#[test]
+fn paint_order_layers_positioned_boxes_by_z_index() {
+    let laid = Laid::new(
+        &page(
+            "div { height: 10px } .p { position: relative }",
+            "<div id=low class=p style='z-index: -1'></div><div id=flow></div>\
+             <div id=top class=p style='z-index: 2'></div><div id=auto class=p></div>",
+        ),
+        100.0,
+    );
+    let order: Vec<_> = laid
+        .layout
+        .paint_order()
+        .into_iter()
+        .filter_map(|step| match step {
+            PaintStep::Box { fragment, .. } => fragment.node,
+            _ => None,
+        })
+        .filter_map(|node| {
+            ["low", "flow", "top", "auto"]
+                .into_iter()
+                .find(|id| laid.node(id) == node)
+        })
+        .collect();
+    assert_eq!(order, ["low", "flow", "auto", "top"]);
+}
+
+#[test]
+fn clips_apply_to_hit_testing_and_absolute_boxes_escape_them() {
+    let laid = Laid::new(
+        &page(
+            "#cb { position: relative } #clip { overflow: hidden; height: 20px }
+             #inner { height: 100px } #abs { position: absolute; top: 50px; height: 30px; width: 30px }",
+            "<div id=cb><div id=clip><div id=inner></div><div id=abs></div></div></div>",
+        ),
+        100.0,
+    );
+    let hit = |y| laid.layout.hit_test(5.0, y).map(|h| h.node);
+    assert_eq!(hit(10.0), Some(laid.node("inner")));
+    // #inner is clipped below 20px, but #abs escapes the clip: its
+    // containing block is outside it.
+    assert_eq!(hit(60.0), Some(laid.node("abs")));
+    assert_ne!(hit(30.0), Some(laid.node("inner")));
+}
+
+#[test]
+fn hidden_boxes_are_not_hit() {
+    let laid = Laid::new(
+        &page(
+            "#h { visibility: hidden; height: 10px } #v { visibility: visible; height: 5px }",
+            "<div id=h><div id=v></div></div>",
+        ),
+        100.0,
+    );
+    assert_eq!(
+        laid.layout.hit_test(5.0, 2.0).map(|h| h.node),
+        Some(laid.node("v"))
+    );
+    assert_ne!(
+        laid.layout.hit_test(5.0, 7.0).map(|h| h.node),
+        Some(laid.node("h"))
+    );
+}
+
+#[test]
+fn auto_margins_centre_absolute_boxes() {
+    let laid = Laid::new(
+        &page(
+            "#cb { position: relative; width: 100px; height: 50px }
+             #a { position: absolute; left: 0; right: 0; width: 40px; height: 10px; margin: 0 auto }
+             #b { position: absolute; left: 0; right: 0; width: 40px; height: 10px; margin-left: auto; margin-right: 5px }",
+            "<div id=cb><div id=a></div><div id=b></div></div>",
+        ),
+        300.0,
+    );
+    assert_eq!(laid.get("a").border_rect.x, 30.0);
+    assert_eq!(laid.get("b").border_rect.x, 55.0);
+}
+
+#[test]
+fn clipping_boxes_keep_their_childrens_margins() {
+    let laid = Laid::new(
+        &page(
+            "#clip { overflow: hidden } #child { margin: 10px 0; height: 5px }",
+            "<div id=clip><div id=child></div></div><div id=after></div>",
+        ),
+        100.0,
+    );
+    assert_eq!(laid.get("clip").border_rect.y, 0.0);
+    assert_eq!(laid.get("clip").border_rect.height, 25.0);
+    assert_eq!(laid.get("child").border_rect.y, 10.0);
+}

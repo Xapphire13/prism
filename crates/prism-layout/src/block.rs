@@ -118,9 +118,14 @@ impl BlockLayout<'_> {
 
         let content_x = border.left + padding.left;
         let content_y = border.top + padding.top;
-        let top_adjoins = border.top == 0.0 && padding.top == 0.0;
-        let bottom_adjoins =
-            border.bottom == 0.0 && padding.bottom == 0.0 && explicit_height.is_none();
+        // A box that starts a block formatting context keeps its children's
+        // margins inside it.
+        let contains_margins = establishes_formatting_context(style);
+        let top_adjoins = border.top == 0.0 && padding.top == 0.0 && !contains_margins;
+        let bottom_adjoins = border.bottom == 0.0
+            && padding.bottom == 0.0
+            && explicit_height.is_none()
+            && !contains_margins;
 
         let mut children = Vec::new();
         let mut margin_top = CollapsedMargin::new(own_top);
@@ -322,6 +327,7 @@ impl BlockLayout<'_> {
 
         // Across.
         let width = style.width.resolve(cb.width).map(|w| w.max(0.0));
+        let width_set = width.is_some() && !style.inset.left.is_auto();
         let (ml, mr) = (margin_left.unwrap_or(0.0), margin_right.unwrap_or(0.0));
         let (left, width) = match width {
             None => {
@@ -353,24 +359,16 @@ impl BlockLayout<'_> {
                 (Some(left), _) => (left, width),
             },
         };
-        // Auto margins share what's left when both insets and the width are
-        // set.
-        let ml = match (
-            margin_left,
-            margin_right,
-            style.inset.left,
-            style.inset.right,
-        ) {
-            (None, None, l, r)
-                if !l.is_auto() && !r.is_auto() && style.width.resolve(cb.width).is_some() =>
-            {
-                let remaining = cb.width - left - right.unwrap_or(0.0) - width - chrome_x;
-                (remaining / 2.0).max(0.0)
-            }
-            (None, Some(mr), l, r)
-                if !l.is_auto() && !r.is_auto() && style.width.resolve(cb.width).is_some() =>
-            {
-                cb.width - left - right.unwrap_or(0.0) - width - chrome_x - mr
+        // With both insets and the width set, auto margins take up what's
+        // left: shared, centring the box, or all on one side.
+        let ml = match (right, width_set) {
+            (Some(right), true) => {
+                let remaining = cb.width - left - right - width - chrome_x;
+                match (margin_left, margin_right) {
+                    (None, None) => (remaining / 2.0).max(0.0),
+                    (None, Some(mr)) => remaining - mr,
+                    _ => ml,
+                }
             }
             _ => ml,
         };
@@ -484,6 +482,13 @@ impl BlockLayout<'_> {
             kind,
         }
     }
+}
+
+/// Whether a block box starts a new block formatting context (CSS 2.2
+/// § 9.4.1), so its children's margins don't collapse with its own:
+/// absolutely positioned boxes and boxes that clip their overflow.
+fn establishes_formatting_context(style: &ComputedStyle) -> bool {
+    style.position.is_out_of_flow() || style.clips_overflow()
 }
 
 /// The widths of a box's borders.
