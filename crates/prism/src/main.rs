@@ -4,7 +4,9 @@
 //! `https://…`, a path or `file:///…`), or the built-in welcome page without
 //! one.
 //! `--snapshot out.png [--appearance light|dark]` renders the window
-//! offscreen to a PNG instead of opening it.
+//! offscreen to a PNG instead of opening it, and `--page-snapshot out.png
+//! [--width px]` renders just the page, at its full height (1024px wide
+//! unless given).
 
 mod address;
 mod browser;
@@ -27,12 +29,23 @@ const HEIGHT: f64 = 800.0;
 fn main() {
     let mut address = None;
     let mut snapshot = None;
+    let mut page_snapshot = None;
+    let mut page_width = 1024.0;
     let mut appearance = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--snapshot" => {
                 snapshot = Some(args.next().expect("--snapshot takes an output path"));
+            }
+            "--page-snapshot" => {
+                page_snapshot = Some(args.next().expect("--page-snapshot takes an output path"));
+            }
+            "--width" => {
+                page_width = args
+                    .next()
+                    .and_then(|w| w.parse().ok())
+                    .expect("--width takes a number of px");
             }
             "--appearance" => {
                 appearance = Some(match args.next().as_deref() {
@@ -59,6 +72,22 @@ fn main() {
         eprintln!("prism: couldn't start networking: {err}");
         std::process::exit(1);
     });
+
+    if let Some(out) = page_snapshot {
+        let navigator = Navigator::new(fetcher, url);
+        let mut window =
+            fernui::Snapshot::new(shell::shell(navigator, Lights::Fake), WIDTH, HEIGHT, 1.0);
+        if window.settle(Duration::from_secs(30)).is_err() {
+            eprintln!("prism: the page was still loading after 30 seconds");
+        }
+        let page = navigator
+            .browser
+            .with(|browser| browser.selected_tab().page().clone());
+        shell::page_snapshot(page, page_width, appearance.unwrap_or(Appearance::Light))
+            .save_png(&out)
+            .expect("snapshot failed");
+        return;
+    }
 
     if let Some(out) = snapshot {
         let navigator = Navigator::new(fetcher, url);

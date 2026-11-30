@@ -14,6 +14,7 @@ use fernui::{FocusHandle, Insets};
 
 use crate::navigator::Navigator;
 
+pub use self::page_view::page_snapshot;
 pub use self::toolbar::Lights;
 
 /// The toolbar's height, with the traffic lights centred in it.

@@ -720,12 +720,42 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A snapshot of `page` alone, `width` wide and as tall as it lays out in
+/// a window with `appearance`, for comparing pages with other browsers'.
+pub fn page_snapshot(page: Rc<Page>, width: f64, appearance: Appearance) -> fernui::Snapshot {
+    let media = Media {
+        width: width as f32,
+        color_scheme: match appearance {
+            Appearance::Light => ColorScheme::Light,
+            Appearance::Dark => ColorScheme::Dark,
+        },
+        ..Media::default()
+    };
+    let styles = compute_styles_for(&page.document, &media, ElementState::default());
+    let height = LayoutEngine::new()
+        .layout(
+            &mut fernui::parley::FontContext::new(),
+            &page.document,
+            &styles,
+            width as f32,
+        )
+        .height;
+    let mut snapshot = fernui::Snapshot::new(
+        PageCanvas::new(move || page.clone()),
+        width,
+        f64::from(height).ceil().max(100.0),
+        1.0,
+    )
+    .appearance(appearance);
+    // The page learns the appearance as it's painted, and restyles for it
+    // on the next frame.
+    snapshot.frame();
+    snapshot
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-
-    use fernui::Snapshot;
-    use fernui::parley::FontContext;
 
     use super::*;
 
@@ -749,20 +779,7 @@ mod tests {
         let url = prism_net::Url::from_file_path(&path).unwrap();
         let page = Rc::new(Page::from_html(&html, Some(url)));
         assert!(!page.failed, "{name} didn't load");
-        let height = LayoutEngine::new()
-            .layout(
-                &mut FontContext::new(),
-                &page.document,
-                &page.styles,
-                WIDTH as f32,
-            )
-            .height;
-        let canvas = PageCanvas::new(move || page.clone());
-        let mut snapshot = Snapshot::new(canvas, WIDTH, f64::from(height).ceil().max(100.0), 1.0)
-            .appearance(appearance);
-        // The page learns the appearance as it's painted, and restyles for
-        // it on the next frame.
-        snapshot.frame();
+        let mut snapshot = page_snapshot(page, WIDTH, appearance);
         let png = snapshot.render_png().expect("render failed");
         let dir = repo().join("target/snapshots/pages");
         std::fs::create_dir_all(&dir).unwrap();
