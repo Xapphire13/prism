@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use fernui::{Key, Modifiers, Node, Role, Snapshot};
+use fernui::{CursorIcon, Key, Modifiers, Node, Role, Snapshot};
 use prism_net::{Config, Fetcher, Url};
 
 use super::*;
@@ -821,18 +821,21 @@ fn scrolling_under_a_still_pointer_hovers_once_it_settles() {
     // Over the link above the box, then scroll the box up under the
     // pointer.
     hover_page(&mut window, JUMP);
+    assert_eq!(window.cursor(), CursorIcon::Pointer);
     let (x, y) = on_page(&window, JUMP.0, JUMP.1);
     window.scroll(x, y, BOX.1 - JUMP.1);
     window.frame();
     let scrolling = window_pixels(&mut window);
     assert!(pixels_near(&scrolling, red) > 10_000, "not hovered yet");
     assert_eq!(pixels_near(&scrolling, green), 0);
+    assert_eq!(window.cursor(), CursorIcon::Pointer, "the link's, still");
 
     // Still for a moment: now it's hovered.
     settle(&mut window);
     let settled = window_pixels(&mut window);
     assert!(pixels_near(&settled, green) > 10_000, "the box turns green");
     assert_eq!(pixels_near(&settled, red), 0);
+    assert_eq!(window.cursor(), CursorIcon::Default);
 }
 
 #[test]
@@ -857,6 +860,40 @@ fn hovering_a_link_shows_where_it_goes() {
                 .is_some_and(|l| l.starts_with("javascript")))
             .is_some()
     );
+}
+
+#[test]
+fn a_link_under_the_status_line_stays_hovered_and_can_be_clicked() {
+    // One link covering the whole page, so it's under the status line.
+    let page = TempPage::new(
+        "link-under-status",
+        "<title>Tall</title><style>body { margin: 0 } \
+         a { display: block; height: 3000px }</style><a href='b.html'>Tall</a>",
+    );
+    let next = page.dir.join("b.html");
+    std::fs::write(&next, "<title>B</title><p>Page B").unwrap();
+    let next = Url::from_file_path(next).unwrap();
+    let navigator = navigator(page.url());
+    let mut window = window(navigator);
+    settle(&mut window);
+    hover_page(&mut window, (300.0, 40.0));
+    let status = |window: &Snapshot| {
+        window
+            .tree()
+            .find(&|n| n.role == Role::Text && n.label.as_deref() == Some(next.as_str()))
+            .map(|n| n.bounds)
+    };
+    let bubble = status(&window).expect("the status line shows");
+    let (x, y) = (bubble.center().x, bubble.center().y);
+    window.hover(x, y);
+    window.frame();
+    assert!(status(&window).is_some(), "the link stays hovered");
+    assert_eq!(window.cursor(), CursorIcon::Pointer);
+    window.click(x, y);
+    settle(&mut window);
+    navigator
+        .browser
+        .with(|b| assert_eq!(*b.selected_tab().url(), next));
 }
 
 #[test]
@@ -971,6 +1008,24 @@ fn the_page_asks_for_a_cursor() {
     assert_eq!(cursor_at(&mut window, (20.0, 370.0)), Cursor::Text);
     window.leave_window();
     assert_eq!(interaction.cursor.get(), Cursor::Auto);
+}
+
+#[test]
+fn the_pointer_shows_the_pages_cursor() {
+    let (page, _) = links_pages("the_pointer_shows_the_pages_cursor");
+    let mut window = window(navigator(page.url()));
+    settle(&mut window);
+    let cursor_at = |window: &mut Snapshot, point| {
+        hover_page(window, point);
+        window.cursor()
+    };
+    assert_eq!(cursor_at(&mut window, NEXT), CursorIcon::Pointer);
+    assert_eq!(cursor_at(&mut window, BOX), CursorIcon::Default);
+    assert_eq!(cursor_at(&mut window, (20.0, 370.0)), CursorIcon::Text);
+    assert_eq!(cursor_at(&mut window, NEXT), CursorIcon::Pointer);
+    // Off the page, over the sidebar, it's the arrow again.
+    window.hover(100.0, 700.0);
+    assert_eq!(window.cursor(), CursorIcon::Default);
 }
 
 /// How many of `pixels` are dark, as text is.

@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use fernui::prelude::*;
 use fernui::reactive::request_redraw;
+use fernui::request_pointer_move;
 use fernui::vello::kurbo::{Affine, Rect};
 use fernui::vello::peniko::Fill;
 use fernui::{
-    Appearance, Constraints, Event, EventCx, Flex, Insets, LayoutCx, Modifiers, Node, PaintCx,
-    Point, Role, Size, Widget,
+    Appearance, Constraints, CursorIcon, Event, EventCx, Flex, Insets, LayoutCx, Modifiers, Node,
+    PaintCx, Point, Role, Size, Widget,
 };
 use prism_css::{Cursor, ElementState, Styles, compute_styles_with_state};
 use prism_dom::{Document, NodeId, Url};
@@ -55,10 +56,13 @@ pub fn page_view(navigator: Navigator) -> impl View {
         .fill()
         .overlay(
             Alignment::BOTTOM_LEADING,
+            // The pointer passes through to the page, so a link under the
+            // line stays hovered and can be clicked.
             show(
                 move || hovered_link.with(Option::is_some),
                 move || status_line(hovered_link),
-            ),
+            )
+            .ignores_pointer(),
         )
         .clip_rounded(10.0)
         // An edge for the white page on a light window, and a shadow to
@@ -108,9 +112,6 @@ impl Widget for LightAppearanceWidget {
 
 /// Where the hovered link goes, in a small bubble over the page's bottom
 /// left corner, as Safari and Firefox show it.
-///
-/// The bubble covers the page beneath it, so a link right under it loses
-/// its hover once the pointer reaches the bubble, which then hides.
 fn status_line(link: Signal<Option<Url>>) -> impl View {
     text(move || link.with(|link| link.as_ref().map(Url::to_string).unwrap_or_default()))
         .font(Font::new(11.0, 400.0))
@@ -136,10 +137,8 @@ pub struct Interaction {
     /// Where the hovered link goes, if the pointer is over one.
     pub hovered_link: Signal<Option<Url>>,
     /// The cursor the page asks for under the pointer, with `auto`
-    /// resolved to `text` over text and `default` elsewhere.
-    ///
-    /// FernUI has no way to set the pointer's cursor yet, so nothing shows
-    /// it; it's kept here for when it does.
+    /// resolved to `text` over text and `default` elsewhere. The canvas
+    /// shows it as the pointer moves.
     pub cursor: Signal<Cursor>,
 }
 
@@ -229,6 +228,8 @@ struct PointerState {
     viewport: Option<Point>,
     /// The page point last hit-tested.
     tested: Option<Point>,
+    /// The cursor asked for there, with `auto` resolved.
+    cursor: Cursor,
     press: Option<Press>,
 }
 
@@ -260,7 +261,7 @@ const HOVER_DELAY: Duration = Duration::from_millis(100);
 /// it once it settles.
 #[derive(Default)]
 struct Scrolling {
-    /// The page point under the pointer as of the last layout.
+    /// The page point under the pointer as of the last move it caused.
     point: Cell<Option<Point>>,
     /// When that point last changed.
     moved: Cell<Option<Instant>>,
@@ -270,7 +271,7 @@ struct Scrolling {
 
 impl Scrolling {
     /// Whether the page has been still under the pointer, at `point`, for
-    /// [`HOVER_DELAY`]. If it hasn't, a redraw comes once it has.
+    /// [`HOVER_DELAY`]. If it hasn't, a pointer move comes once it has.
     fn settled(self: &Rc<Self>, point: Point) -> bool {
         let now = Instant::now();
         if self.point.replace(Some(point)) != Some(point) {
@@ -293,6 +294,7 @@ impl Scrolling {
                     sleep(left).await;
                 }
                 this.waiting.set(false);
+                request_pointer_move();
                 request_redraw();
             });
         }
@@ -351,14 +353,15 @@ impl PageCanvasWidget {
         let hit = rendered.layout.hit_test(point.x as f32, point.y as f32);
         let node = hit.map(|hit| hit.node);
         let link = node.and_then(|node| link_at(document, node));
+        let cursor = match node.and_then(|node| rendered.styles().get(node)) {
+            Some(style) if style.cursor != Cursor::Auto => style.cursor,
+            _ if hit.is_some_and(|hit| hit.text_offset.is_some()) => Cursor::Text,
+            _ => Cursor::Default,
+        };
+        let url = link.and_then(|link| link_url(document, link));
+        self.pointer.cursor = cursor;
         if let Some(interaction) = self.interaction {
-            let url = link.and_then(|link| link_url(document, link));
             set_if_changed(interaction.hovered_link, url);
-            let cursor = match node.and_then(|node| rendered.styles().get(node)) {
-                Some(style) if style.cursor != Cursor::Auto => style.cursor,
-                _ if hit.is_some_and(|hit| hit.text_offset.is_some()) => Cursor::Text,
-                _ => Cursor::Default,
-            };
             set_if_changed(interaction.cursor, cursor);
         }
         self.set_elements(ElementState {
@@ -372,6 +375,7 @@ impl PageCanvasWidget {
     fn pointer_left(&mut self) {
         self.pointer.viewport = None;
         self.pointer.tested = None;
+        self.pointer.cursor = Cursor::Auto;
         if let Some(interaction) = self.interaction {
             set_if_changed(interaction.hovered_link, None);
             set_if_changed(interaction.cursor, Cursor::Auto);
@@ -380,6 +384,23 @@ impl PageCanvasWidget {
             hovered: None,
             ..self.pointer.elements
         });
+    }
+
+    /// Handles the pointer moving to page point `point`, or the page
+    /// moving under it. A page scrolled under a still pointer is hovered
+    /// only once it settles: hovering each element that passes under the
+    /// pointer would restyle the page for every one, so browsers wait too.
+    fn pointer_moved(&mut self, point: Point) {
+        let viewport = Point::new(point.x, point.y - self.offset());
+        // FernUI sends the same move for both, so a move that leaves the
+        // pointer where it was in the viewport is the page moving.
+        let scrolled = self.pointer.viewport == Some(viewport)
+            && self.pointer.tested.is_some_and(|tested| tested != point)
+            && self.pointer.press.is_none();
+        if scrolled && !self.scrolling.settled(point) {
+            return;
+        }
+        self.pointer_at(point);
     }
 
     /// Changes the element state, redrawing (and so restyling) if that
@@ -432,6 +453,10 @@ impl Widget for PageCanvasWidget {
                 viewport: self.pointer.viewport,
                 ..PointerState::default()
             };
+            // Hover what's under the pointer on the new page.
+            if self.pointer.viewport.is_some() {
+                request_pointer_move();
+            }
         }
         let state = self.pointer.elements;
         let stale = self
@@ -464,20 +489,6 @@ impl Widget for PageCanvasWidget {
                 restyled,
                 page,
             });
-        }
-        // The page moved under a still pointer: hover what's there now if
-        // a new page is showing, or once scrolling settles. Hovering each
-        // element that passes under the pointer would restyle the page
-        // for every one, so browsers wait too.
-        if let Some(viewport) = self.pointer.viewport
-            && self.pointer.press.is_none()
-        {
-            let point = Point::new(viewport.x, viewport.y + self.offset());
-            if self.pointer.tested != Some(point)
-                && (self.pointer.tested.is_none() || self.scrolling.settled(point))
-            {
-                self.pointer_at(point);
-            }
         }
         let height = self.rendered.as_ref().map_or(0.0, |r| f64::from(r.height));
         self.viewport_height = constraints.min.height;
@@ -515,10 +526,12 @@ impl Widget for PageCanvasWidget {
         }
     }
 
-    fn event(&mut self, _cx: &mut EventCx, event: &Event) {
+    fn event(&mut self, cx: &mut EventCx, event: &Event) {
         match *event {
             Event::PointerMove(point) => {
-                self.pointer_at(point);
+                self.pointer_moved(point);
+                // Asked on every move, or the window shows the arrow.
+                cx.set_cursor(cursor_icon(self.pointer.cursor));
             }
             Event::PointerLeave => self.pointer_left(),
             Event::PointerDown {
@@ -556,6 +569,48 @@ impl Widget for PageCanvasWidget {
     /// scrolled.
     fn semantics(&self, origin: Point) -> Option<Node> {
         Some(Node::new(Role::Group, Rect::from_origin_size(origin, self.size)).label("Page"))
+    }
+}
+
+/// The pointer's icon for a CSS `cursor`. `auto` should have been
+/// resolved already; it and `none`, which FernUI can't show, get the
+/// arrow.
+fn cursor_icon(cursor: Cursor) -> CursorIcon {
+    match cursor {
+        Cursor::Auto | Cursor::Default | Cursor::None => CursorIcon::Default,
+        Cursor::ContextMenu => CursorIcon::ContextMenu,
+        Cursor::Help => CursorIcon::Help,
+        Cursor::Pointer => CursorIcon::Pointer,
+        Cursor::Progress => CursorIcon::Progress,
+        Cursor::Wait => CursorIcon::Wait,
+        Cursor::Cell => CursorIcon::Cell,
+        Cursor::Crosshair => CursorIcon::Crosshair,
+        Cursor::Text => CursorIcon::Text,
+        Cursor::VerticalText => CursorIcon::VerticalText,
+        Cursor::Alias => CursorIcon::Alias,
+        Cursor::Copy => CursorIcon::Copy,
+        Cursor::Move => CursorIcon::Move,
+        Cursor::NoDrop => CursorIcon::NoDrop,
+        Cursor::NotAllowed => CursorIcon::NotAllowed,
+        Cursor::Grab => CursorIcon::Grab,
+        Cursor::Grabbing => CursorIcon::Grabbing,
+        Cursor::EResize => CursorIcon::EResize,
+        Cursor::NResize => CursorIcon::NResize,
+        Cursor::NeResize => CursorIcon::NeResize,
+        Cursor::NwResize => CursorIcon::NwResize,
+        Cursor::SResize => CursorIcon::SResize,
+        Cursor::SeResize => CursorIcon::SeResize,
+        Cursor::SwResize => CursorIcon::SwResize,
+        Cursor::WResize => CursorIcon::WResize,
+        Cursor::EwResize => CursorIcon::EwResize,
+        Cursor::NsResize => CursorIcon::NsResize,
+        Cursor::NeswResize => CursorIcon::NeswResize,
+        Cursor::NwseResize => CursorIcon::NwseResize,
+        Cursor::ColResize => CursorIcon::ColResize,
+        Cursor::RowResize => CursorIcon::RowResize,
+        Cursor::AllScroll => CursorIcon::AllScroll,
+        Cursor::ZoomIn => CursorIcon::ZoomIn,
+        Cursor::ZoomOut => CursorIcon::ZoomOut,
     }
 }
 
