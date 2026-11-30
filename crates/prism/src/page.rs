@@ -392,7 +392,8 @@ impl Drop for PageImages {
 }
 
 /// The images `document` uses: its `<img>` sources and the background
-/// images of elements that are shown, resolved, once each.
+/// images of elements and pseudo-elements that are shown, resolved, once
+/// each.
 pub fn image_urls(document: &Document, styles: &Styles) -> Vec<Url> {
     let mut urls: Vec<Url> = Vec::new();
     let mut add = |url: Url| {
@@ -413,8 +414,17 @@ pub fn image_urls(document: &Document, styles: &Styles) -> Vec<Url> {
         {
             add(url);
         }
-        if let Some(style) = styles.get(id)
-            && style.display != prism_css::Display::None
+        // The element's own background images, and its ::before and
+        // ::after's.
+        let shown = [
+            styles.get(id),
+            styles.pseudo(id, prism_css::PseudoElement::Before),
+            styles.pseudo(id, prism_css::PseudoElement::After),
+        ];
+        for style in shown
+            .into_iter()
+            .flatten()
+            .filter(|style| style.display != prism_css::Display::None)
         {
             for image in style.background_image.iter() {
                 if let Some(url) = image.url() {
@@ -550,5 +560,17 @@ mod tests {
             (5.0, "https://example.com/later")
         );
         assert_eq!(Page::from_html("<p>x", None).refresh, None);
+    }
+
+    #[test]
+    fn pages_load_their_pseudo_elements_background_images() {
+        let page = Page::from_html(
+            "<style>p::after { content: ' '; background-image: url(chevron.png) } \
+             p::before { background-image: url(unused.png) }</style><p>x",
+            Some(Url::parse("https://example.com/").unwrap()),
+        );
+        let urls: Vec<String> = page.images.urls().iter().map(Url::to_string).collect();
+        // A ::before without content generates nothing, so needs nothing.
+        assert_eq!(urls, ["https://example.com/chevron.png"]);
     }
 }
