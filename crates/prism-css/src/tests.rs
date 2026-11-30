@@ -1629,3 +1629,44 @@ fn parses_border_radius() {
         );
     }
 }
+
+#[test]
+fn parses_box_shadow() {
+    let shadow = |inset, offset_x, offset_y, blur, spread, color| BoxShadow {
+        inset,
+        offset_x,
+        offset_y,
+        blur,
+        spread,
+        color,
+    };
+    let style = style_with(
+        "#t { color: blue; box-shadow: 0 4px 4px 0 rgba(0,0,0,0.5), inset 0 0 0 1px, red 1em -2px }",
+        "<p id=t style='font-size: 10px'>x</p>",
+    );
+    assert_eq!(
+        &*style.box_shadow,
+        [
+            shadow(false, 0.0, 4.0, 4.0, 0.0, Color::rgba(0, 0, 0, 128)),
+            shadow(true, 0.0, 0.0, 0.0, 1.0, Color::rgb(0, 0, 255)),
+            shadow(false, 10.0, -2.0, 0.0, 0.0, Color::rgb(255, 0, 0)),
+        ]
+    );
+    // `none`, and invalid lists, which leave the shadows as they were.
+    for css in [
+        "#t { box-shadow: none }",
+        "#t { box-shadow: 1px }",
+        "#t { box-shadow: 1px 1px -1px }",
+        "#t { box-shadow: 1px 1px, }",
+        "#t { box-shadow: inset inset 1px 1px }",
+        "#t { box-shadow: 1px 1px 1px 1px 1px }",
+    ] {
+        assert!(
+            style_with(css, "<p id=t>x</p>").box_shadow.is_empty(),
+            "{css}"
+        );
+    }
+    // The -webkit- alias.
+    let style = style_with("#t { -webkit-box-shadow: 2px 2px }", "<p id=t>x</p>");
+    assert_eq!(style.box_shadow.len(), 1);
+}

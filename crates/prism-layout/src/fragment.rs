@@ -312,6 +312,8 @@ pub struct BoxFragment {
     /// The corners' radii as the style gives them, if any is rounded.
     /// They're resolved against the border box by [`Self::radii`].
     pub corners: Option<Box<[CornerRadius; 4]>>,
+    /// The box's shadows, top first, if it has any.
+    pub shadows: Option<std::sync::Arc<[prism_css::BoxShadow]>>,
 }
 
 /// What a form control draws over its box.

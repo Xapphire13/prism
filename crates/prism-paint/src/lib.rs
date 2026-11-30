@@ -7,11 +7,12 @@
 
 mod background;
 mod rounded;
+mod shadow;
 
 use fernui_core::vello::kurbo::{Affine, BezPath, Cap, Circle, Line, Point, Stroke};
 use fernui_core::vello::peniko::{self, Fill};
 use fernui_core::vello::{self, Scene};
-use prism_css::BackgroundImage;
+use prism_css::{BackgroundImage, BoxShadow};
 use prism_css::{BorderSide, BorderStyle, Color, Edges, TextDecorationStyle};
 use prism_dom::Url;
 use prism_image::Image;
@@ -43,6 +44,12 @@ pub enum DisplayItem {
         rect: Rect,
         radii: Radii,
         color: Color,
+    },
+    /// A box's shadow. An outer shadow is drawn outside the box `clip`
+    /// gives, its border box; an inset one inside it, its padding box.
+    Shadow {
+        clip: Clip,
+        shadow: BoxShadow,
     },
     /// The borders of a box whose border box is `rect`, with corners of
     /// `radii`. `left` and `right` are false for pieces of an inline
@@ -124,6 +131,11 @@ impl DisplayItem {
             | Self::Image { rect, .. }
             | Self::Gradient { rect, .. } => *rect,
             Self::Glyphs(run) => run.bounds,
+            Self::Shadow { clip, shadow } if shadow.inset => clip.rect,
+            Self::Shadow { clip, shadow } => outset(
+                clip.rect.translate(shadow.offset_x, shadow.offset_y),
+                shadow.spread.max(0.0) + shadow::blur_extent(shadow.blur),
+            ),
             // A double line's second line and a wavy line's swing reach
             // past the rect by a few thicknesses at most.
             Self::TextDecoration { rect, .. } => outset(*rect, rect.height * 3.0),
@@ -146,7 +158,7 @@ impl DisplayItem {
 }
 
 /// `rect` grown by `by` on every side.
-fn outset(rect: Rect, by: f32) -> Rect {
+pub(crate) fn outset(rect: Rect, by: f32) -> Rect {
     Rect::new(
         rect.x - by,
         rect.y - by,
@@ -221,6 +233,17 @@ impl DisplayList {
     /// A box's background and borders; its content comes in later steps.
     fn push_box(&mut self, fragment: &BoxFragment, brushes: &mut Brushes) {
         let radii = fragment.radii();
+        // Shadows listed first are on top, so are drawn last.
+        let shadows = fragment.shadows.as_deref().unwrap_or_default();
+        for shadow in shadows.iter().rev().filter(|shadow| !shadow.inset) {
+            self.push_shadow(
+                Clip {
+                    rect: fragment.border_rect,
+                    radii,
+                },
+                *shadow,
+            );
+        }
         if !fragment.background.is_transparent() {
             self.items.push(if radii.is_zero() {
                 DisplayItem::FillRect {
@@ -238,6 +261,15 @@ impl DisplayList {
         if let Some(layers) = &fragment.background_layers {
             self.push_background_layers(fragment, layers, radii, brushes);
         }
+        for shadow in shadows.iter().rev().filter(|shadow| shadow.inset) {
+            self.push_shadow(
+                Clip {
+                    rect: fragment.padding_rect,
+                    radii: fragment.padding_radii(),
+                },
+                *shadow,
+            );
+        }
         if has_border(&fragment.border) {
             self.items.push(DisplayItem::Border {
                 rect: fragment.border_rect,
@@ -246,6 +278,12 @@ impl DisplayList {
                 right: true,
                 radii,
             });
+        }
+    }
+
+    fn push_shadow(&mut self, clip: Clip, shadow: BoxShadow) {
+        if !shadow.color.is_transparent() {
+            self.items.push(DisplayItem::Shadow { clip, shadow });
         }
     }
 
@@ -570,6 +608,9 @@ impl DisplayList {
                         &rounded::rounded_rect(*rect, *radii),
                     );
                 }
+                DisplayItem::Shadow { clip, shadow } => {
+                    shadow::paint(scene, transform, *clip, shadow);
+                }
                 DisplayItem::Border {
                     rect,
                     sides,
@@ -848,7 +889,7 @@ pub fn to_vello(color: Color) -> peniko::Color {
     peniko::Color::from_rgba8(color.r, color.g, color.b, color.a)
 }
 
-fn kurbo_rect(rect: Rect) -> vello::kurbo::Rect {
+pub(crate) fn kurbo_rect(rect: Rect) -> vello::kurbo::Rect {
     vello::kurbo::Rect::new(
         f64::from(rect.x),
         f64::from(rect.y),

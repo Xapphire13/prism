@@ -742,6 +742,12 @@ impl Context<'_> {
                 style.column_width = self.length_percentage_auto(style, *length);
             }
             (L::ColumnCount, SpecifiedValue::ColumnCount(count)) => style.column_count = *count,
+            (L::BoxShadow, SpecifiedValue::BoxShadow(shadows)) => {
+                style.box_shadow = shadows
+                    .iter()
+                    .map(|shadow| shadow.compute(style.color, |length| self.length(style, length)))
+                    .collect();
+            }
             (L::BorderRadius(corner), SpecifiedValue::Radius((x, y))) => {
                 style.border_radius[corner as usize] = CornerRadius {
                     x: self.length_percentage(style, *x),
@@ -868,5 +874,6 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::BorderRadius(corner) => {
             style.border_radius[corner as usize] = source.border_radius[corner as usize];
         }
+        L::BoxShadow => style.box_shadow = source.box_shadow.clone(),
     }
 }

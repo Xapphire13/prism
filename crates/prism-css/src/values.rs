@@ -585,7 +585,7 @@ pub(crate) fn length_from_token(token: &Token) -> Option<Length> {
 }
 
 impl Length {
-    fn is_negative(self) -> bool {
+    pub(crate) fn is_negative(self) -> bool {
         match self {
             Self::Px(n) | Self::Em(n) | Self::Rem(n) => n < 0.0,
             // A calculation's sign isn't known until it's computed, when it's

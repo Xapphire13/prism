@@ -29,6 +29,7 @@ cargo run -p prism -- test-pages/kitchen-sink.html
 | `generated-content.html` | `::before` and `::after`: text, quotes, separators, inline-block badges, and a clearfix holding floats. Compare with another browser. |
 | `columns.html` | Multi-column layout: `column-count`, `column-width`, `columns` and `column-gap`, balancing text lines, inline-block list items and boxes. Compare with another browser. |
 | `border-radius.html` | Rounded corners: radii in px and %, elliptical and per-corner radii, rings, mixed border widths and colors, gradients, clipped overflow, and images. Compare with another browser. |
+| `box-shadow.html` | `box-shadow`: offsets, blur, spread, `currentcolor`, rounded shadows, inset shadows, lists of shadows, and shadows not drawn under a transparent box. Compare with another browser. |
 | `links.html` | Pointer interaction: `:hover`/`:active` on elements and ancestors, relative, absolute, fragment, nested and script links, and text decorations. Judge by hovering and clicking. |
 | `kitchen-sink.html` | A realistic article combining all of the above. |
 

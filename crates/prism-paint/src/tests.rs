@@ -26,6 +26,7 @@ fn boxes_paint_backgrounds_then_borders_then_text() {
         .map(|item| match item {
             DisplayItem::FillRect { .. } | DisplayItem::FillRounded { .. } => "fill",
             DisplayItem::Border { .. } => "border",
+            DisplayItem::Shadow { .. } => "shadow",
             DisplayItem::Glyphs(_) => "glyphs",
             DisplayItem::Ellipse { .. } => "ellipse",
             DisplayItem::TextDecoration { .. } => "decoration",
@@ -202,6 +203,50 @@ fn rounded_boxes_fill_and_clip_their_curves() {
         })
         .unwrap();
     assert_eq!(clip.radii, Radii([(3.0, 3.0); 4]));
+    let mut scene = Scene::new();
+    list.paint(&mut scene, Affine::IDENTITY);
+}
+
+#[test]
+fn shadows_go_under_and_inside_boxes() {
+    let list = list(
+        "<div style='background: white; border: 2px solid; padding: 3px; \
+         box-shadow: 0 1px 2px red, inset 0 0 0 1px blue, 0 0 0 4px green'>x</div>",
+    );
+    let shadows: Vec<(usize, bool, Color, Rect)> = list
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            DisplayItem::Shadow { clip, shadow } => {
+                Some((index, shadow.inset, shadow.color, clip.rect))
+            }
+            _ => None,
+        })
+        .collect();
+    let background = list
+        .items
+        .iter()
+        .position(|item| matches!(item, DisplayItem::FillRect { .. }))
+        .unwrap();
+    let border = list
+        .items
+        .iter()
+        .position(|item| matches!(item, DisplayItem::Border { .. }))
+        .unwrap();
+    // Outer shadows, the last listed first, under the background; the inset
+    // one between the background and the border, within the padding box.
+    assert_eq!(shadows.len(), 3);
+    assert_eq!(shadows[0].2, Color::rgb(0, 128, 0));
+    assert_eq!(shadows[1].2, Color::rgb(255, 0, 0));
+    assert!(shadows[1].0 < background);
+    let (index, inset, _, rect) = shadows[2];
+    assert!(inset && background < index && index < border);
+    assert_eq!(rect.x, 8.0 + 2.0);
+    let DisplayItem::Shadow { clip, .. } = &list.items[shadows[1].0] else {
+        unreachable!()
+    };
+    assert!(list.items[shadows[1].0].bounds().bottom() > clip.rect.bottom() + 1.0);
     let mut scene = Scene::new();
     list.paint(&mut scene, Affine::IDENTITY);
 }

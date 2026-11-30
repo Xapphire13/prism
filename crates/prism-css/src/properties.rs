@@ -11,7 +11,9 @@ use crate::background::{
 };
 use crate::color::{SpecifiedColor, parse_color};
 use crate::custom::UnparsedValue;
-use crate::effects::{Corner, SpecifiedRadius, parse_border_radius, parse_corner};
+use crate::effects::{
+    Corner, SpecifiedRadius, SpecifiedShadow, parse_border_radius, parse_box_shadow, parse_corner,
+};
 use crate::values::{Appearance, BoxSizing, appearance_keyword, box_sizing_keyword};
 use crate::values::{
     BorderStyle, Cursor, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType,
@@ -79,6 +81,7 @@ pub(crate) enum LonghandId {
     ColumnCount,
     ColumnGap,
     BorderRadius(Corner),
+    BoxShadow,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -86,7 +89,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 71;
+    pub(crate) const COUNT: usize = 72;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -165,6 +168,7 @@ impl LonghandId {
             Self::BorderRadius(Corner::TopRight),
             Self::BorderRadius(Corner::BottomRight),
             Self::BorderRadius(Corner::BottomLeft),
+            Self::BoxShadow,
         ]
     };
 
@@ -222,6 +226,7 @@ impl LonghandId {
             Self::ColumnCount => 65,
             Self::ColumnGap => 66,
             Self::BorderRadius(corner) => 67 + corner as usize,
+            Self::BoxShadow => 71,
         }
     }
 
@@ -299,6 +304,8 @@ pub(crate) enum SpecifiedValue {
     ColumnCount(Option<u32>),
     /// A corner's horizontal and vertical radii.
     Radius(SpecifiedRadius),
+    /// `box-shadow`: empty for `none`.
+    BoxShadow(Arc<[SpecifiedShadow]>),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -355,6 +362,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         "border-radius" | "-webkit-border-radius" | "-moz-border-radius" => {
             Some(Corner::ALL.map(L::BorderRadius).to_vec())
         }
+        "box-shadow" | "-webkit-box-shadow" | "-moz-box-shadow" => one(L::BoxShadow),
         "width" => one(L::Width),
         "height" => one(L::Height),
         "font-size" => one(L::FontSize),
@@ -637,6 +645,7 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
         L::Appearance => SpecifiedValue::Appearance(parse_keyword(input, appearance_keyword)?),
         L::Float => SpecifiedValue::Float(parse_keyword(input, float_keyword)?),
         L::BorderRadius(_) => SpecifiedValue::Radius(parse_corner(input)?),
+        L::BoxShadow => SpecifiedValue::BoxShadow(parse_box_shadow(input)?.into()),
         L::Clear => SpecifiedValue::Clear(parse_keyword(input, clear_keyword)?),
         L::Content => SpecifiedValue::Content(parse_content(input)?),
         L::ColumnWidth => length(

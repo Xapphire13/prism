@@ -1,9 +1,11 @@
 //! Values for how a box is drawn beyond its background and borders:
-//! rounded corners (CSS Backgrounds 3 § 5).
+//! rounded corners and shadows (CSS Backgrounds 3 §§ 5 and 6).
 
 use cssparser::Parser;
 
-use crate::values::{LengthPercentage, LengthRules, SpecifiedLength, parse_length};
+use crate::Color;
+use crate::color::{SpecifiedColor, parse_color};
+use crate::values::{Length, LengthPercentage, LengthRules, SpecifiedLength, parse_length};
 
 /// One corner of a box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,4 +108,111 @@ pub(crate) fn parse_border_radius(input: &mut Parser) -> Result<[SpecifiedRadius
         x
     };
     Ok([(x[0], y[0]), (x[1], y[1]), (x[2], y[2]), (x[3], y[3])])
+}
+
+/// One of a box's shadows, with lengths in px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxShadow {
+    /// Cast inside the padding box rather than outside the border box.
+    pub inset: bool,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// The blur radius: twice the standard deviation of the Gaussian blur.
+    pub blur: f32,
+    /// How far the shadow's shape grows (or, negative, shrinks) from the
+    /// box's.
+    pub spread: f32,
+    /// `currentcolor` is resolved to the element's color.
+    pub color: Color,
+}
+
+/// A shadow as written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpecifiedShadow {
+    pub inset: bool,
+    pub offset_x: Length,
+    pub offset_y: Length,
+    pub blur: Length,
+    pub spread: Length,
+    pub color: SpecifiedColor,
+}
+
+impl SpecifiedShadow {
+    /// The shadow computed for an element whose color is `current`, with
+    /// lengths converted to px by `px`.
+    pub(crate) fn compute(&self, current: Color, px: impl Fn(Length) -> f32) -> BoxShadow {
+        BoxShadow {
+            inset: self.inset,
+            offset_x: px(self.offset_x),
+            offset_y: px(self.offset_y),
+            blur: px(self.blur).max(0.0),
+            spread: px(self.spread),
+            color: self.color.resolve(current),
+        }
+    }
+}
+
+/// `box-shadow`: `none`, or a comma-separated list of shadows, each two to
+/// four lengths (offsets, blur and spread) with an optional `inset` and
+/// color in any order around them. The first shadow is on top.
+pub(crate) fn parse_box_shadow(input: &mut Parser) -> Result<Vec<SpecifiedShadow>, ()> {
+    if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
+        return Ok(Vec::new());
+    }
+    input
+        .parse_comma_separated(|i| parse_shadow(i).map_err(|()| i.new_error_for_next_token::<()>()))
+        .map_err(|_| ())
+}
+
+fn parse_shadow(input: &mut Parser) -> Result<SpecifiedShadow, ()> {
+    const LENGTH: LengthRules = LengthRules {
+        percent: false,
+        auto: false,
+        negative: true,
+    };
+    let (mut inset, mut color, mut lengths) = (false, None, None);
+    while !input.is_exhausted() {
+        if !inset
+            && input
+                .try_parse(|i| i.expect_ident_matching("inset"))
+                .is_ok()
+        {
+            inset = true;
+        } else if color.is_none()
+            && let Ok(parsed) =
+                input.try_parse(|i| parse_color(i).map_err(|()| i.new_error_for_next_token::<()>()))
+        {
+            color = Some(parsed);
+        } else if lengths.is_none() {
+            let mut values = Vec::new();
+            while values.len() < 4 {
+                match input.try_parse(|i| {
+                    parse_length(i, LENGTH).map_err(|()| i.new_error_for_next_token::<()>())
+                }) {
+                    Ok(SpecifiedLength::Length(length)) => values.push(length),
+                    _ => break,
+                }
+            }
+            if values.len() < 2 {
+                return Err(());
+            }
+            lengths = Some(values);
+        } else {
+            return Err(());
+        }
+    }
+    let lengths = lengths.ok_or(())?;
+    let zero = Length::Px(0.0);
+    let blur = lengths.get(2).copied().unwrap_or(zero);
+    if blur.is_negative() {
+        return Err(());
+    }
+    Ok(SpecifiedShadow {
+        inset,
+        offset_x: lengths[0],
+        offset_y: lengths[1],
+        blur,
+        spread: lengths.get(3).copied().unwrap_or(zero),
+        color: color.unwrap_or(SpecifiedColor::CurrentColor),
+    })
 }

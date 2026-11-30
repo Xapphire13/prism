@@ -30,7 +30,7 @@ pub use cascade::{
 };
 pub use color::Color;
 pub use custom::CustomProperties;
-pub use effects::{Corner, CornerRadius};
+pub use effects::{BoxShadow, Corner, CornerRadius};
 pub use media::{ColorScheme, Media};
 pub use selector::{ElementState, PseudoElement};
 pub use style::ComputedStyle;
