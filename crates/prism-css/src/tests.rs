@@ -1581,3 +1581,51 @@ fn parses_columns() {
     assert_eq!((style.column_width, style.column_count), (px(100.0), None));
     assert!(!style_with("", "<p id=t>x</p>").is_multicol());
 }
+
+#[test]
+fn parses_border_radius() {
+    let r = |x, y| CornerRadius { x, y };
+    let px = LengthPercentage::Px;
+    let style = style_with(
+        "#t { border-radius: 4px 50% / 1em }",
+        "<p id=t style='font-size: 10px'>x</p>",
+    );
+    assert_eq!(
+        style.border_radius,
+        [
+            r(px(4.0), px(10.0)),
+            r(LengthPercentage::Percent(0.5), px(10.0)),
+            r(px(4.0), px(10.0)),
+            r(LengthPercentage::Percent(0.5), px(10.0)),
+        ]
+    );
+    // Longhands, with one radius or two, and the -webkit- alias.
+    let style = style_with(
+        "#t { -webkit-border-radius: 1px 2px 3px; border-top-left-radius: 5px 6px; border-bottom-left-radius: 0 }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(
+        style.border_radius,
+        [
+            r(px(5.0), px(6.0)),
+            r(px(2.0), px(2.0)),
+            r(px(3.0), px(3.0)),
+            r(px(0.0), px(0.0)),
+        ]
+    );
+    assert!(style.border_radius[3].is_zero());
+    // Negative radii and too many values are invalid.
+    for css in [
+        "#t { border-radius: -1px }",
+        "#t { border-radius: 1px 2px 3px 4px 5px }",
+        "#t { border-radius: 1px / }",
+    ] {
+        assert!(
+            style_with(css, "<p id=t>x</p>")
+                .border_radius
+                .iter()
+                .all(CornerRadius::is_zero),
+            "{css}"
+        );
+    }
+}

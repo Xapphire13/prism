@@ -11,6 +11,7 @@ use crate::background::{
 };
 use crate::color::{SpecifiedColor, parse_color};
 use crate::custom::UnparsedValue;
+use crate::effects::{Corner, SpecifiedRadius, parse_border_radius, parse_corner};
 use crate::values::{Appearance, BoxSizing, appearance_keyword, box_sizing_keyword};
 use crate::values::{
     BorderStyle, Cursor, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType,
@@ -77,6 +78,7 @@ pub(crate) enum LonghandId {
     ColumnWidth,
     ColumnCount,
     ColumnGap,
+    BorderRadius(Corner),
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -84,7 +86,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 67;
+    pub(crate) const COUNT: usize = 71;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -159,6 +161,10 @@ impl LonghandId {
             Self::ColumnWidth,
             Self::ColumnCount,
             Self::ColumnGap,
+            Self::BorderRadius(Corner::TopLeft),
+            Self::BorderRadius(Corner::TopRight),
+            Self::BorderRadius(Corner::BottomRight),
+            Self::BorderRadius(Corner::BottomLeft),
         ]
     };
 
@@ -215,6 +221,7 @@ impl LonghandId {
             Self::ColumnWidth => 64,
             Self::ColumnCount => 65,
             Self::ColumnGap => 66,
+            Self::BorderRadius(corner) => 67 + corner as usize,
         }
     }
 
@@ -290,6 +297,8 @@ pub(crate) enum SpecifiedValue {
     Content(Option<Arc<str>>),
     /// `column-count`: `None` for `auto`.
     ColumnCount(Option<u32>),
+    /// A corner's horizontal and vertical radii.
+    Radius(SpecifiedRadius),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -342,6 +351,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         }
         "column-gap" | "-webkit-column-gap" | "-moz-column-gap" | "grid-column-gap" => {
             one(L::ColumnGap)
+        }
+        "border-radius" | "-webkit-border-radius" | "-moz-border-radius" => {
+            Some(Corner::ALL.map(L::BorderRadius).to_vec())
         }
         "width" => one(L::Width),
         "height" => one(L::Height),
@@ -411,6 +423,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
                 return one(L::Padding(s));
             }
             let rest = name.strip_prefix("border-")?;
+            if let Some(corner) = rest.strip_suffix("-radius").and_then(Corner::from_name) {
+                return one(L::BorderRadius(corner));
+            }
             if let Some(s) = side(rest) {
                 return Some(vec![
                     L::BorderWidth(s),
@@ -482,6 +497,10 @@ pub(crate) fn parse_property(name: &str, input: &mut Parser) -> Result<Longhands
                 (L::ColumnCount, SpecifiedValue::ColumnCount(count)),
             ]
         }
+        "border-radius" | "-webkit-border-radius" | "-moz-border-radius" => ids
+            .into_iter()
+            .zip(parse_border_radius(input)?.map(SpecifiedValue::Radius))
+            .collect(),
         "overflow" => {
             let x = parse_keyword(input, overflow_keyword)?;
             let y = input
@@ -617,6 +636,7 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
         L::BackgroundRepeat => SpecifiedValue::BackgroundRepeats(list(input, parse_repeat)?),
         L::Appearance => SpecifiedValue::Appearance(parse_keyword(input, appearance_keyword)?),
         L::Float => SpecifiedValue::Float(parse_keyword(input, float_keyword)?),
+        L::BorderRadius(_) => SpecifiedValue::Radius(parse_corner(input)?),
         L::Clear => SpecifiedValue::Clear(parse_keyword(input, clear_keyword)?),
         L::Content => SpecifiedValue::Content(parse_content(input)?),
         L::ColumnWidth => length(

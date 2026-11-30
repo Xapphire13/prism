@@ -24,7 +24,7 @@ fn boxes_paint_backgrounds_then_borders_then_text() {
         .items
         .iter()
         .map(|item| match item {
-            DisplayItem::FillRect { .. } => "fill",
+            DisplayItem::FillRect { .. } | DisplayItem::FillRounded { .. } => "fill",
             DisplayItem::Border { .. } => "border",
             DisplayItem::Glyphs(_) => "glyphs",
             DisplayItem::Ellipse { .. } => "ellipse",
@@ -163,4 +163,45 @@ fn painting_within_an_area_leaves_out_what_falls_outside_it() {
     list.paint_within(&mut some, Affine::IDENTITY, visible);
     assert!(some.encoding().n_paths * 10 < all.encoding().n_paths);
     assert!(some.encoding().n_paths > 0);
+}
+
+#[test]
+fn rounded_boxes_fill_and_clip_their_curves() {
+    let list = list(
+        "<div style='background: red; border: 2px solid blue; border-radius: 6px; \
+         background-image: linear-gradient(red, blue)'>x</div>\
+         <div style='border-radius: 4px; border: 1px solid; overflow: hidden'>y</div>",
+    );
+    let DisplayItem::FillRounded { radii, .. } = &list.items[0] else {
+        panic!("{:?}", list.items[0]);
+    };
+    assert_eq!(*radii, Radii([(6.0, 6.0); 4]));
+    // The gradient is clipped to the rounded border box.
+    let DisplayItem::PushClip(clip) = &list.items[1] else {
+        panic!("{:?}", list.items[1]);
+    };
+    assert_eq!(clip.radii, Radii([(6.0, 6.0); 4]));
+    // The gradient repeats across the borders, around the padding box.
+    let gradients = list.items[2..]
+        .iter()
+        .take_while(|item| matches!(item, DisplayItem::Gradient { .. }))
+        .count();
+    assert!(gradients >= 1);
+    assert!(matches!(list.items[2 + gradients], DisplayItem::Pop));
+    assert!(matches!(
+        list.items[3 + gradients],
+        DisplayItem::Border { radii, .. } if radii == Radii([(6.0, 6.0); 4])
+    ));
+    // Overflow is clipped to the padding box's curve.
+    let clip = list
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::PushClip(clip) if clip.radii != Radii([(6.0, 6.0); 4]) => Some(*clip),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(clip.radii, Radii([(3.0, 3.0); 4]));
+    let mut scene = Scene::new();
+    list.paint(&mut scene, Affine::IDENTITY);
 }

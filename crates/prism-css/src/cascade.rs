@@ -11,6 +11,7 @@ use crate::background::{BackgroundPosition, compute_image, compute_offset, compu
 use crate::custom::{
     CustomDeclaration, CustomProperties, UnparsedValue, compute_custom_properties, substitute,
 };
+use crate::effects::CornerRadius;
 use crate::media::{Media, MediaQueryList};
 use crate::properties::{CssWideKeyword, LonghandId, SpecifiedValue, parse_property};
 use crate::rule_index::RuleIndex;
@@ -605,14 +606,7 @@ impl Context<'_> {
                 *style.margin.get_mut(side) = self.length_percentage_auto(style, *length);
             }
             (L::Padding(side), SpecifiedValue::Length(length)) => {
-                *style.padding.get_mut(side) = match self.length_percentage_auto(style, *length) {
-                    LengthPercentageAuto::Px(px) => LengthPercentage::Px(px),
-                    LengthPercentageAuto::Percent(fraction) => LengthPercentage::Percent(fraction),
-                    LengthPercentageAuto::Calc { px, percent } => {
-                        LengthPercentage::Calc { px, percent }
-                    }
-                    LengthPercentageAuto::Auto => LengthPercentage::Px(0.0),
-                };
+                *style.padding.get_mut(side) = self.length_percentage(style, *length);
             }
             (L::Width, SpecifiedValue::Length(length)) => {
                 style.width = self.length_percentage_auto(style, *length);
@@ -748,6 +742,12 @@ impl Context<'_> {
                 style.column_width = self.length_percentage_auto(style, *length);
             }
             (L::ColumnCount, SpecifiedValue::ColumnCount(count)) => style.column_count = *count,
+            (L::BorderRadius(corner), SpecifiedValue::Radius((x, y))) => {
+                style.border_radius[corner as usize] = CornerRadius {
+                    x: self.length_percentage(style, *x),
+                    y: self.length_percentage(style, *y),
+                };
+            }
             (L::ColumnGap, SpecifiedValue::Length(length)) => {
                 style.column_gap = self.length_percentage_auto(style, *length);
             }
@@ -764,6 +764,21 @@ impl Context<'_> {
                 style.max_height = self.length_percentage_auto(style, *length);
             }
             (id, value) => unreachable!("{value:?} isn't a value of {id:?}"),
+        }
+    }
+
+    /// A length or percentage, with `auto` (which the property doesn't
+    /// take) as zero.
+    fn length_percentage(
+        &self,
+        style: &ComputedStyle,
+        length: SpecifiedLength,
+    ) -> LengthPercentage {
+        match self.length_percentage_auto(style, length) {
+            LengthPercentageAuto::Px(px) => LengthPercentage::Px(px),
+            LengthPercentageAuto::Percent(fraction) => LengthPercentage::Percent(fraction),
+            LengthPercentageAuto::Calc { px, percent } => LengthPercentage::Calc { px, percent },
+            LengthPercentageAuto::Auto => LengthPercentage::Px(0.0),
         }
     }
 
@@ -850,5 +865,8 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::ColumnWidth => style.column_width = source.column_width,
         L::ColumnCount => style.column_count = source.column_count,
         L::ColumnGap => style.column_gap = source.column_gap,
+        L::BorderRadius(corner) => {
+            style.border_radius[corner as usize] = source.border_radius[corner as usize];
+        }
     }
 }

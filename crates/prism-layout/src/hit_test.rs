@@ -33,7 +33,7 @@ impl PageLayout {
         for step in self.paint_order() {
             let clipped = inside.last() == Some(&false);
             match step {
-                PaintStep::PushClip(rect) => inside.push(!clipped && rect.contains(x, y)),
+                PaintStep::PushClip(clip) => inside.push(!clipped && clip.contains(x, y)),
                 PaintStep::PushOpacity(_) => inside.push(!clipped),
                 PaintStep::Pop => {
                     inside.pop();
@@ -41,7 +41,7 @@ impl PageLayout {
                 _ if clipped => {}
                 PaintStep::Box { fragment, node } => {
                     if let Some(node) = node
-                        && fragment.border_rect.contains(x, y)
+                        && fragment.border_box_contains(x, y)
                     {
                         hit = Some(HitResult {
                             node,

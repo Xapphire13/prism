@@ -2,7 +2,9 @@
 //! hit-testing.
 
 use parley::Layout;
-use prism_css::{BorderSide, Color, ComputedStyle, Edges, Position, TextDecorationStyle};
+use prism_css::{
+    BorderSide, Color, ComputedStyle, CornerRadius, Edges, Position, TextDecorationStyle,
+};
 use prism_dom::NodeId;
 
 /// An axis-aligned rectangle in px, with y growing downwards.
@@ -54,6 +56,112 @@ impl Rect {
     /// Whether `(x, y)` is inside the rectangle.
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+}
+
+/// The radii of a box's corners in px, clockwise from the top left (as
+/// [`prism_css::Corner::ALL`] lists them): each corner's horizontal and
+/// vertical radius. All zero for square corners.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Radii(pub [(f32, f32); 4]);
+
+impl Radii {
+    /// The radii `corners` give a box `width` by `height`: percentages
+    /// resolved, then all scaled down together if the radii along any side
+    /// add up to more than its length, as CSS Backgrounds 3 § 5.5 says.
+    pub fn resolve(corners: &[CornerRadius; 4], width: f32, height: f32) -> Self {
+        let mut radii = corners.map(|corner| {
+            if corner.is_zero() {
+                (0.0, 0.0)
+            } else {
+                (
+                    corner.x.resolve(width).max(0.0),
+                    corner.y.resolve(height).max(0.0),
+                )
+            }
+        });
+        let [tl, tr, br, bl] = radii;
+        let mut scale = 1.0f32;
+        for (length, sum) in [
+            (width, tl.0 + tr.0),
+            (width, bl.0 + br.0),
+            (height, tl.1 + bl.1),
+            (height, tr.1 + br.1),
+        ] {
+            if sum > length {
+                scale = scale.min(length.max(0.0) / sum);
+            }
+        }
+        if scale < 1.0 {
+            for radius in &mut radii {
+                *radius = (radius.0 * scale, radius.1 * scale);
+            }
+        }
+        Self(radii)
+    }
+
+    /// Whether every corner is square.
+    pub fn is_zero(&self) -> bool {
+        self.0.iter().all(|&(x, y)| x <= 0.0 || y <= 0.0)
+    }
+
+    /// The radii of the curve `insets` inside this one, as the padding
+    /// box's corners follow the border box's: each radius less the
+    /// adjoining side's inset, down to zero.
+    pub fn shrink(self, insets: Edges<f32>) -> Self {
+        let [tl, tr, br, bl] = self.0;
+        let shrink = |(x, y): (f32, f32), dx: f32, dy: f32| ((x - dx).max(0.0), (y - dy).max(0.0));
+        Self([
+            shrink(tl, insets.left, insets.top),
+            shrink(tr, insets.right, insets.top),
+            shrink(br, insets.right, insets.bottom),
+            shrink(bl, insets.left, insets.bottom),
+        ])
+    }
+
+    /// Whether `(x, y)` is inside `rect` with these corners.
+    pub fn contains(&self, rect: Rect, x: f32, y: f32) -> bool {
+        if !rect.contains(x, y) {
+            return false;
+        }
+        let [tl, tr, br, bl] = self.0;
+        // Each corner's ellipse centre, and which side of it the corner is.
+        let corners = [
+            (tl, rect.x + tl.0, rect.y + tl.1, -1.0, -1.0),
+            (tr, rect.right() - tr.0, rect.y + tr.1, 1.0, -1.0),
+            (br, rect.right() - br.0, rect.bottom() - br.1, 1.0, 1.0),
+            (bl, rect.x + bl.0, rect.bottom() - bl.1, -1.0, 1.0),
+        ];
+        corners.into_iter().all(|((rx, ry), cx, cy, sx, sy)| {
+            let (dx, dy) = (x - cx, y - cy);
+            // Only points beyond the centre on both axes are in the corner.
+            if rx <= 0.0 || ry <= 0.0 || dx * sx <= 0.0 || dy * sy <= 0.0 {
+                return true;
+            }
+            (dx / rx).powi(2) + (dy / ry).powi(2) <= 1.0
+        })
+    }
+}
+
+/// A clip: a rectangle, with rounded corners if `radii` aren't zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Clip {
+    pub rect: Rect,
+    pub radii: Radii,
+}
+
+impl Clip {
+    /// A clip to a plain rectangle.
+    pub fn rect(rect: Rect) -> Self {
+        Self {
+            rect,
+            radii: Radii::default(),
+        }
+    }
+
+    /// Whether `(x, y)` is inside the clip.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.radii.contains(self.rect, x, y)
     }
 }
 
@@ -201,6 +309,9 @@ pub struct BoxFragment {
     pub background_layers: Option<Box<BackgroundLayers>>,
     /// For a form control that draws itself: what to draw, in what color.
     pub control: Option<(ControlMark, Color)>,
+    /// The corners' radii as the style gives them, if any is rounded.
+    /// They're resolved against the border box by [`Self::radii`].
+    pub corners: Option<Box<[CornerRadius; 4]>>,
 }
 
 /// What a form control draws over its box.
@@ -264,6 +375,16 @@ impl BackgroundLayers {
     }
 }
 
+/// How far `inner` is inside `outer` on each side.
+fn insets_between(outer: Rect, inner: Rect) -> Edges<f32> {
+    Edges {
+        top: inner.y - outer.y,
+        right: outer.right() - inner.right(),
+        bottom: outer.bottom() - inner.bottom(),
+        left: inner.x - outer.x,
+    }
+}
+
 impl BoxFragment {
     /// Moves the box and everything in it by `(dx, dy)`.
     pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
@@ -273,6 +394,45 @@ impl BoxFragment {
         self.clip = self.clip.map(|clip| clip.translate(dx, dy));
         for child in &mut self.children {
             child.translate(dx, dy);
+        }
+    }
+
+    /// The radii of the border box's corners.
+    pub fn radii(&self) -> Radii {
+        self.corners
+            .as_deref()
+            .map_or_else(Radii::default, |corners| {
+                Radii::resolve(corners, self.border_rect.width, self.border_rect.height)
+            })
+    }
+
+    /// The radii of the padding box's corners, which follow the border
+    /// box's inside the borders.
+    pub fn padding_radii(&self) -> Radii {
+        self.radii()
+            .shrink(insets_between(self.border_rect, self.padding_rect))
+    }
+
+    /// The radii of the content box's corners.
+    pub fn content_radii(&self) -> Radii {
+        self.radii()
+            .shrink(insets_between(self.border_rect, self.content_rect))
+    }
+
+    /// What the box clips its content to, if it clips: its padding box,
+    /// with its rounded corners.
+    pub fn content_clip(&self) -> Option<Clip> {
+        self.clip.map(|rect| Clip {
+            rect,
+            radii: self.padding_radii(),
+        })
+    }
+
+    /// Whether `(x, y)` is inside the border box, outside rounded corners.
+    pub fn border_box_contains(&self, x: f32, y: f32) -> bool {
+        match &self.corners {
+            None => self.border_rect.contains(x, y),
+            Some(_) => self.radii().contains(self.border_rect, x, y),
         }
     }
 

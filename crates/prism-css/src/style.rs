@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock};
 use crate::Color;
 use crate::background::{BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize};
 use crate::custom::CustomProperties;
+use crate::effects::CornerRadius;
 use crate::values::{Appearance, BoxSizing, Clear, Float};
 use crate::values::{
     BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
@@ -95,6 +96,9 @@ pub struct ComputedStyle {
     pub column_count: Option<u32>,
     /// `column-gap`: `Auto` for `normal`, which is 1em.
     pub column_gap: LengthPercentageAuto,
+    /// The corners' radii, clockwise from the top left (see
+    /// [`Corner::ALL`](crate::Corner::ALL)).
+    pub border_radius: [CornerRadius; 4],
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -151,6 +155,10 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     column_width: LengthPercentageAuto::Auto,
     column_count: None,
     column_gap: LengthPercentageAuto::Auto,
+    border_radius: [CornerRadius {
+        x: LengthPercentage::Px(0.0),
+        y: LengthPercentage::Px(0.0),
+    }; 4],
     custom_properties: CustomProperties::empty(),
 });
 

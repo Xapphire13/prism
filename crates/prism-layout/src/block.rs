@@ -585,6 +585,11 @@ impl BlockLayout<'_> {
             visible: style.visibility.is_visible(),
             clip: style.clips_overflow().then_some(padding_rect),
             background_layers: crate::fragment::BackgroundLayers::of(style),
+            corners: (!style
+                .border_radius
+                .iter()
+                .all(prism_css::CornerRadius::is_zero))
+            .then(|| Box::new(style.border_radius)),
             control: match block.control {
                 _ if style.appearance != Appearance::Auto => None,
                 Some(Control::Select { .. }) => Some(ControlMark::SelectArrow),

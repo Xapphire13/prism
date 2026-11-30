@@ -6,6 +6,7 @@
 //! offset and scale.
 
 mod background;
+mod rounded;
 
 use fernui_core::vello::kurbo::{Affine, BezPath, Cap, Circle, Line, Point, Stroke};
 use fernui_core::vello::peniko::{self, Fill};
@@ -16,8 +17,8 @@ use prism_dom::Url;
 use prism_image::Image;
 use prism_layout::parley::{FontData, GlyphRun as ParleyGlyphRun, PositionedLayoutItem};
 use prism_layout::{
-    BackgroundLayers, BoxFragment, ControlMark, Decoration, Layout, MarkerFragment, MarkerKind,
-    PageLayout, PaintStep, Rect, TextBrush, TextFragment,
+    BackgroundLayers, BoxFragment, Clip, ControlMark, Decoration, Layout, MarkerFragment,
+    MarkerKind, PageLayout, PaintStep, Radii, Rect, TextBrush, TextFragment,
 };
 use std::collections::HashMap;
 
@@ -37,14 +38,21 @@ pub enum DisplayItem {
         rect: Rect,
         color: Color,
     },
-    /// The borders of a box whose border box is `rect`. `left` and `right`
-    /// are false for pieces of an inline element that continue from or
-    /// onto another line.
+    /// `rect` with rounded corners, filled.
+    FillRounded {
+        rect: Rect,
+        radii: Radii,
+        color: Color,
+    },
+    /// The borders of a box whose border box is `rect`, with corners of
+    /// `radii`. `left` and `right` are false for pieces of an inline
+    /// element that continue from or onto another line.
     Border {
         rect: Rect,
         sides: Edges<BorderSide>,
         left: bool,
         right: bool,
+        radii: Radii,
     },
     Glyphs(GlyphRun),
     /// A text decoration line, such as an underline, whose solid form
@@ -56,8 +64,8 @@ pub enum DisplayItem {
         style: TextDecorationStyle,
     },
     /// Clips what follows, until the matching [`DisplayItem::Pop`], to a
-    /// rectangle.
-    PushClip(Rect),
+    /// rectangle, perhaps with rounded corners.
+    PushClip(Clip),
     /// Composites what follows, until the matching [`DisplayItem::Pop`],
     /// with this opacity.
     PushOpacity(f32),
@@ -111,6 +119,7 @@ impl DisplayItem {
     pub fn bounds(&self) -> Rect {
         match self {
             Self::FillRect { rect, .. }
+            | Self::FillRounded { rect, .. }
             | Self::Border { rect, .. }
             | Self::Image { rect, .. }
             | Self::Gradient { rect, .. } => *rect,
@@ -182,15 +191,26 @@ impl DisplayList {
                     {
                         let r = fragment.content_rect;
                         let (x, y, width, height) = image.fit(r.x, r.y, r.width, r.height);
+                        // Rounded corners clip the image to the content
+                        // box's curve.
+                        let radii = fragment.content_radii();
+                        let rounded = !radii.is_zero();
+                        if rounded {
+                            list.items
+                                .push(DisplayItem::PushClip(Clip { rect: r, radii }));
+                        }
                         list.items.push(DisplayItem::Image {
                             rect: Rect::new(x, y, width, height),
                             image: brush.clone(),
                         });
+                        if rounded {
+                            list.items.push(DisplayItem::Pop);
+                        }
                     }
                 }
                 PaintStep::Text { fragment, .. } => list.push_text(fragment),
                 PaintStep::Marker(marker) => list.push_marker(marker),
-                PaintStep::PushClip(rect) => list.items.push(DisplayItem::PushClip(rect)),
+                PaintStep::PushClip(clip) => list.items.push(DisplayItem::PushClip(clip)),
                 PaintStep::PushOpacity(alpha) => list.items.push(DisplayItem::PushOpacity(alpha)),
                 PaintStep::Pop => list.items.push(DisplayItem::Pop),
             }
@@ -200,14 +220,23 @@ impl DisplayList {
 
     /// A box's background and borders; its content comes in later steps.
     fn push_box(&mut self, fragment: &BoxFragment, brushes: &mut Brushes) {
+        let radii = fragment.radii();
         if !fragment.background.is_transparent() {
-            self.items.push(DisplayItem::FillRect {
-                rect: fragment.border_rect,
-                color: fragment.background,
+            self.items.push(if radii.is_zero() {
+                DisplayItem::FillRect {
+                    rect: fragment.border_rect,
+                    color: fragment.background,
+                }
+            } else {
+                DisplayItem::FillRounded {
+                    rect: fragment.border_rect,
+                    radii,
+                    color: fragment.background,
+                }
             });
         }
         if let Some(layers) = &fragment.background_layers {
-            self.push_background_layers(fragment, layers, brushes);
+            self.push_background_layers(fragment, layers, radii, brushes);
         }
         if has_border(&fragment.border) {
             self.items.push(DisplayItem::Border {
@@ -215,6 +244,7 @@ impl DisplayList {
                 sides: fragment.border,
                 left: true,
                 right: true,
+                radii,
             });
         }
     }
@@ -225,6 +255,7 @@ impl DisplayList {
         &mut self,
         fragment: &BoxFragment,
         layers: &BackgroundLayers,
+        radii: Radii,
         brushes: &mut Brushes,
     ) {
         let area = fragment.padding_rect;
@@ -272,12 +303,14 @@ impl DisplayList {
                 }
             }
         }
-        // Clip the layers to the border box only if they reach past it.
+        // Clip the layers to the border box only if they reach past it, or
+        // its corners are rounded.
         let reaches_out = self.items[start..]
             .iter()
             .any(|item| !contains(clip, item.bounds()));
-        if reaches_out {
-            self.items.insert(start, DisplayItem::PushClip(clip));
+        if self.items.len() > start && (reaches_out || !radii.is_zero()) {
+            self.items
+                .insert(start, DisplayItem::PushClip(Clip { rect: clip, radii }));
             self.items.push(DisplayItem::Pop);
         }
     }
@@ -383,6 +416,7 @@ impl DisplayList {
                         sides: inline.border,
                         left: piece.first,
                         right: piece.last,
+                        radii: Radii::default(),
                     });
                 }
             }
@@ -527,12 +561,22 @@ impl DisplayList {
                         &kurbo_rect(*rect),
                     );
                 }
+                DisplayItem::FillRounded { rect, radii, color } => {
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        to_vello(*color),
+                        None,
+                        &rounded::rounded_rect(*rect, *radii),
+                    );
+                }
                 DisplayItem::Border {
                     rect,
                     sides,
                     left,
                     right,
-                } => paint_border(scene, transform, *rect, sides, *left, *right),
+                    radii,
+                } => paint_border(scene, transform, *rect, sides, (*left, *right), *radii),
                 DisplayItem::Glyphs(run) => {
                     let glyph_transform = run
                         .skew
@@ -594,8 +638,15 @@ impl DisplayList {
                         &kurbo_rect(*rect),
                     );
                 }
-                DisplayItem::PushClip(rect) => {
-                    scene.push_clip_layer(Fill::NonZero, transform, &kurbo_rect(*rect));
+                DisplayItem::PushClip(clip) if clip.radii.is_zero() => {
+                    scene.push_clip_layer(Fill::NonZero, transform, &kurbo_rect(clip.rect));
+                }
+                DisplayItem::PushClip(clip) => {
+                    scene.push_clip_layer(
+                        Fill::NonZero,
+                        transform,
+                        &rounded::rounded_rect(clip.rect, clip.radii),
+                    );
                 }
                 DisplayItem::PushOpacity(alpha) => scene.push_layer(
                     Fill::NonZero,
@@ -820,14 +871,16 @@ fn shade(color: Color, darker: bool) -> Color {
 }
 
 /// Draws each side of a border as a trapezoid that meets its neighbours at
-/// mitred corners, or as dashes or dots along its middle.
+/// mitred corners, or as dashes or dots along its middle. With rounded
+/// corners, a border of one solid color is filled as a ring between the
+/// two curves; other borders are drawn within that ring.
 fn paint_border(
     scene: &mut Scene,
     transform: Affine,
     rect: Rect,
     sides: &Edges<BorderSide>,
-    draw_left: bool,
-    draw_right: bool,
+    (draw_left, draw_right): (bool, bool),
+    radii: Radii,
 ) {
     let width = |side: &BorderSide, drawn: bool| {
         if drawn && !side.style.is_none() {
@@ -842,6 +895,37 @@ fn paint_border(
         width(&sides.bottom, true),
         width(&sides.left, draw_left),
     );
+    let rounded = !radii.is_zero();
+    if rounded {
+        let widths = Edges {
+            top: top as f32,
+            right: right as f32,
+            bottom: bottom as f32,
+            left: left as f32,
+        };
+        let ring = rounded::border_ring(rect, radii, widths);
+        let drawn = [
+            (&sides.top, top),
+            (&sides.right, right),
+            (&sides.bottom, bottom),
+            (&sides.left, left),
+        ]
+        .into_iter()
+        .filter(|(_, w)| *w > 0.0);
+        let mut colors = drawn.clone().map(|(side, _)| side.color);
+        let first = colors.next();
+        let plain = drawn
+            .clone()
+            .all(|(side, _)| side.style == BorderStyle::Solid)
+            && colors.all(|color| Some(color) == first);
+        if plain {
+            if let Some(color) = first.filter(|color| !color.is_transparent()) {
+                scene.fill(Fill::EvenOdd, transform, to_vello(color), None, &ring);
+            }
+            return;
+        }
+        scene.push_clip_layer(Fill::EvenOdd, transform, &ring);
+    }
     let outer = kurbo_rect(rect);
     let inner = vello::kurbo::Rect::new(
         outer.x0 + left,
@@ -889,11 +973,25 @@ fn paint_border(
             path.close_path();
             path
         };
+        // The side's trapezoid, closed through the centre of the box.
+        let wedge = || {
+            let mut path = BezPath::new();
+            path.move_to(o[a]);
+            path.line_to(o[b]);
+            path.line_to(i[b]);
+            path.line_to(outer.center());
+            path.line_to(i[a]);
+            path.close_path();
+            path
+        };
         let fill = |scene: &mut Scene, color: Color, path: &BezPath| {
             scene.fill(Fill::NonZero, transform, to_vello(color), None, path);
         };
         match side.style {
             BorderStyle::None | BorderStyle::Hidden => {}
+            // With rounded corners the ring's curves reach inside the inner
+            // rectangle, so the side reaches to the centre to cover them.
+            BorderStyle::Solid if rounded => fill(scene, side.color, &wedge()),
             BorderStyle::Solid => fill(scene, side.color, &band(0.0, 1.0)),
             BorderStyle::Double if w >= 3.0 => {
                 fill(scene, side.color, &band(0.0, 1.0 / 3.0));
@@ -902,7 +1000,8 @@ fn paint_border(
             BorderStyle::Double => fill(scene, side.color, &band(0.0, 1.0)),
             BorderStyle::Inset | BorderStyle::Outset => {
                 let darker = top_left == (side.style == BorderStyle::Inset);
-                fill(scene, shade(side.color, darker), &band(0.0, 1.0));
+                let shape = if rounded { wedge() } else { band(0.0, 1.0) };
+                fill(scene, shade(side.color, darker), &shape);
             }
             BorderStyle::Groove | BorderStyle::Ridge => {
                 let darker = top_left == (side.style == BorderStyle::Groove);
@@ -928,6 +1027,9 @@ fn paint_border(
                 );
             }
         }
+    }
+    if rounded {
+        scene.pop_layer();
     }
 }
 

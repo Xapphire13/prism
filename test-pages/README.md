@@ -28,6 +28,7 @@ cargo run -p prism -- test-pages/kitchen-sink.html
 | `floats.html` | Text flowing around left and right floats, `clear`, a grid of floats snagging, boxes that start a formatting context sitting beside floats, a float within a line, and an inline-block beside a floated sidebar. Compare with another browser. |
 | `generated-content.html` | `::before` and `::after`: text, quotes, separators, inline-block badges, and a clearfix holding floats. Compare with another browser. |
 | `columns.html` | Multi-column layout: `column-count`, `column-width`, `columns` and `column-gap`, balancing text lines, inline-block list items and boxes. Compare with another browser. |
+| `border-radius.html` | Rounded corners: radii in px and %, elliptical and per-corner radii, rings, mixed border widths and colors, gradients, clipped overflow, and images. Compare with another browser. |
 | `links.html` | Pointer interaction: `:hover`/`:active` on elements and ancestors, relative, absolute, fragment, nested and script links, and text decorations. Judge by hovering and clicking. |
 | `kitchen-sink.html` | A realistic article combining all of the above. |
 

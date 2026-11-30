@@ -1306,3 +1306,35 @@ fn collapsed_negative_margins_bring_formatting_contexts_beside_floats() {
     );
     assert_eq!(rect(laid.get("bfc")), (100.0, 30.0, 200.0, 10.0));
 }
+
+#[test]
+fn rounded_corners_resolve_scale_and_clip() {
+    let laid = Laid::new(
+        &page(
+            "#r { width: 100px; height: 40px; border: 5px solid; border-radius: 50% / 10px; overflow: hidden }
+             #big { width: 100px; height: 40px; border-radius: 80px }",
+            "<div id=r><div id=inside style='height: 100px'></div></div><div id=big></div>",
+        ),
+        400.0,
+    );
+    let r = laid.get("r");
+    // 50% of the 110px wide border box, but the two radii along each
+    // horizontal side can't add up to more than its width.
+    assert_eq!(r.radii(), Radii([(55.0, 10.0); 4]));
+    // Inside the borders, the padding box's corners curve less.
+    assert_eq!(r.padding_radii(), Radii([(50.0, 5.0); 4]));
+    // Radii too big for the box all shrink by the same factor: 80 + 80
+    // along the 40px sides is 4 times too much.
+    assert_eq!(laid.get("big").radii(), Radii([(20.0, 20.0); 4]));
+
+    // The overflow clip is rounded, and hit-testing follows the curve.
+    let clip = r.content_clip().unwrap();
+    assert_eq!(clip.radii, r.padding_radii());
+    assert!(clip.contains(55.0, 25.0));
+    assert!(!clip.contains(6.0, 6.0));
+    assert!(r.border_box_contains(55.0, 1.0));
+    assert!(!r.border_box_contains(1.0, 1.0));
+    let hit = |x, y| laid.layout.hit_test(x, y).map(|hit| hit.node);
+    assert_eq!(hit(55.0, 25.0), Some(laid.node("inside")));
+    assert_ne!(hit(1.0, 1.0), Some(laid.node("r")));
+}

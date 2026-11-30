@@ -9,7 +9,9 @@
 use prism_css::Position;
 use prism_dom::NodeId;
 
-use crate::fragment::{BoxFragment, Fragment, MarkerFragment, PageLayout, Rect, TextFragment};
+use crate::fragment::{
+    BoxFragment, Clip, Fragment, MarkerFragment, PageLayout, Rect, TextFragment,
+};
 
 /// One step of painting a page.
 #[derive(Debug)]
@@ -28,8 +30,9 @@ pub enum PaintStep<'a> {
     },
     Marker(&'a MarkerFragment),
     /// Clips what's painted until the matching [`PaintStep::Pop`] to a
-    /// rectangle, within any clip already in force.
-    PushClip(Rect),
+    /// rectangle, perhaps with rounded corners, within any clip already in
+    /// force.
+    PushClip(Clip),
     /// Paints what follows, until the matching [`PaintStep::Pop`], into a
     /// group composited with this opacity.
     PushOpacity(f32),
@@ -115,7 +118,7 @@ impl<'a> Painter<'_, 'a> {
     /// Paints a layer, in the clip its position puts it in.
     fn layer(&mut self, layer: &Layer<'a>) {
         if let Some(clip) = layer.clip {
-            self.steps.push(PaintStep::PushClip(clip));
+            self.steps.push(PaintStep::PushClip(Clip::rect(clip)));
         }
         let fragment = layer.fragment;
         if fragment.makes_stacking_context() {
@@ -145,7 +148,7 @@ impl<'a> Painter<'_, 'a> {
         if fragment.visible {
             self.steps.push(PaintStep::Box { fragment, node });
         }
-        if let Some(clip) = fragment.clip {
+        if let Some(clip) = fragment.content_clip() {
             self.steps.push(PaintStep::PushClip(clip));
         }
         for child in &fragment.children {
