@@ -21,6 +21,7 @@ cargo run -p prism -- test-pages/kitchen-sink.html
 | `media-queries.html` | `@media` types, widths, ranges, `and`/`or`/`not`, malformed queries, `@supports`, and `prefers-color-scheme`. At 800px wide every bar should be green; resize and switch appearance to see the last two boxes change. |
 | `positioning.html` | `position` relative/absolute/fixed, offsets and percentages, static positions, shrink-to-fit, `z-index` and stacking contexts, `overflow: hidden`, `visibility`, `opacity`, relative inline spans. Every bar should be green. |
 | `inline-block.html` | `display: inline-block` in lines of text, shrink-to-fit, baselines, `vertical-align`, `text-indent` and `word-spacing`. Compare with another browser. |
+| `sizing.html` | `box-sizing`, `min-`/`max-width` and `-height`, `calc()` and `clamp()`. Green boxes fill red slots exactly. |
 | `links.html` | Pointer interaction: `:hover`/`:active` on elements and ancestors, relative, absolute, fragment, nested and script links, and text decorations. Judge by hovering and clicking. |
 | `kitchen-sink.html` | A realistic article combining all of the above. |
 

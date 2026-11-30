@@ -65,6 +65,11 @@ pub enum LengthPercentage {
     Px(f32),
     /// A fraction of the basis: `50%` is `Percent(0.5)`.
     Percent(f32),
+    /// A `calc()` mixing the two: `px` plus `percent` of the basis.
+    Calc {
+        px: f32,
+        percent: f32,
+    },
 }
 
 impl Default for LengthPercentage {
@@ -79,7 +84,13 @@ impl LengthPercentage {
         match self {
             Self::Px(px) => px,
             Self::Percent(fraction) => fraction * basis,
+            Self::Calc { px, percent } => px + percent * basis,
         }
+    }
+
+    /// Whether resolving needs a basis.
+    pub fn has_percent(self) -> bool {
+        !matches!(self, Self::Px(_))
     }
 }
 
@@ -91,6 +102,11 @@ pub enum LengthPercentageAuto {
     Px(f32),
     /// A fraction of the basis: `50%` is `Percent(0.5)`.
     Percent(f32),
+    /// A `calc()` mixing the two: `px` plus `percent` of the basis.
+    Calc {
+        px: f32,
+        percent: f32,
+    },
 }
 
 impl LengthPercentageAuto {
@@ -100,6 +116,26 @@ impl LengthPercentageAuto {
             Self::Auto => None,
             Self::Px(px) => Some(px),
             Self::Percent(fraction) => Some(fraction * basis),
+            Self::Calc { px, percent } => Some(px + percent * basis),
+        }
+    }
+
+    /// The length in px if it needs no basis, else (for `auto` or a
+    /// percentage) `None`.
+    pub fn fixed(self) -> Option<f32> {
+        match self {
+            Self::Px(px) => Some(px),
+            _ => None,
+        }
+    }
+
+    /// The length in px, with percentages resolved against `basis` if it's
+    /// known, and `None` for `auto` or a percentage of an unknown basis.
+    pub fn resolve_definite(self, basis: Option<f32>) -> Option<f32> {
+        match (self, basis) {
+            (Self::Px(px), _) => Some(px),
+            (Self::Auto, _) | (_, None) => None,
+            (other, Some(basis)) => other.resolve(basis),
         }
     }
 
@@ -139,6 +175,24 @@ pub enum VerticalAlign {
     /// Raised by this many px (lowered if negative). Percentages are
     /// already resolved against the element's line height.
     Length(f32),
+}
+
+/// Which box `width` and `height` size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BoxSizing {
+    /// The content box.
+    #[default]
+    ContentBox,
+    /// The border box: padding and borders come out of the size.
+    BorderBox,
+}
+
+pub(crate) fn box_sizing_keyword(name: &str) -> Option<BoxSizing> {
+    Some(match name {
+        "content-box" => BoxSizing::ContentBox,
+        "border-box" => BoxSizing::BorderBox,
+        _ => return None,
+    })
 }
 
 /// How an element is positioned.
@@ -391,6 +445,12 @@ pub(crate) enum Length {
     Px(f32),
     Em(f32),
     Rem(f32),
+    /// A `calc()` of lengths: a sum of px, ems and rems.
+    Calc {
+        px: f32,
+        em: f32,
+        rem: f32,
+    },
 }
 
 impl Length {
@@ -399,6 +459,11 @@ impl Length {
             Self::Px(px) => px,
             Self::Em(n) => n * em,
             Self::Rem(n) => n * rem,
+            Self::Calc {
+                px,
+                em: ems,
+                rem: rems,
+            } => px + ems * em + rems * rem,
         }
     }
 }
@@ -409,6 +474,8 @@ pub(crate) enum SpecifiedLength {
     Length(Length),
     /// A fraction: `50%` is `Percent(0.5)`.
     Percent(f32),
+    /// A `calc()` of a length and a percentage.
+    Calc(Length, f32),
     Auto,
 }
 
@@ -448,13 +515,28 @@ impl Length {
     fn is_negative(self) -> bool {
         match self {
             Self::Px(n) | Self::Em(n) | Self::Rem(n) => n < 0.0,
+            // A calculation's sign isn't known until it's computed, when it's
+            // clamped to the range the property allows.
+            Self::Calc { .. } => false,
         }
     }
 }
 
 pub(crate) fn parse_length(input: &mut Parser, rules: LengthRules) -> Result<SpecifiedLength, ()> {
-    let token = input.next().map_err(|_| ())?;
-    let value = match *token {
+    let token = input.next().map_err(|_| ())?.clone();
+    if let Token::Function(ref name) = token
+        && crate::calc::is_math_function(name)
+    {
+        let sum = crate::calc::parse_math_function(name, input)?;
+        return if sum.percent == 0.0 {
+            Ok(SpecifiedLength::Length(sum.length()))
+        } else if rules.percent {
+            Ok(SpecifiedLength::Calc(sum.length(), sum.percent))
+        } else {
+            Err(())
+        };
+    }
+    let value = match token {
         Token::Percentage { unit_value, .. } if rules.percent => {
             SpecifiedLength::Percent(unit_value)
         }
@@ -466,7 +548,7 @@ pub(crate) fn parse_length(input: &mut Parser, rules: LengthRules) -> Result<Spe
     let negative = match value {
         SpecifiedLength::Length(length) => length.is_negative(),
         SpecifiedLength::Percent(fraction) => fraction < 0.0,
-        SpecifiedLength::Auto => false,
+        SpecifiedLength::Calc(..) | SpecifiedLength::Auto => false,
     };
     if negative && !rules.negative {
         return Err(());
@@ -513,7 +595,8 @@ pub(crate) fn parse_font_size(input: &mut Parser) -> Result<SpecifiedFontSize, (
     match parse_length(input, rules)? {
         SpecifiedLength::Length(length) => Ok(SpecifiedFontSize::Length(length)),
         SpecifiedLength::Percent(fraction) => Ok(SpecifiedFontSize::Percent(fraction)),
-        SpecifiedLength::Auto => Err(()),
+        // Mixed calc() percentages of the parent size aren't supported.
+        SpecifiedLength::Calc(..) | SpecifiedLength::Auto => Err(()),
     }
 }
 
@@ -572,7 +655,7 @@ pub(crate) fn parse_line_height(input: &mut Parser) -> Result<SpecifiedLineHeigh
     match parse_length(input, rules)? {
         SpecifiedLength::Length(length) => Ok(SpecifiedLineHeight::Length(length)),
         SpecifiedLength::Percent(fraction) => Ok(SpecifiedLineHeight::Percent(fraction)),
-        SpecifiedLength::Auto => Err(()),
+        SpecifiedLength::Calc(..) | SpecifiedLength::Auto => Err(()),
     }
 }
 
@@ -707,7 +790,7 @@ pub(crate) fn parse_vertical_align(input: &mut Parser) -> Result<SpecifiedVertic
         )? {
             SpecifiedLength::Length(length) => SpecifiedVerticalAlign::Length(length),
             SpecifiedLength::Percent(fraction) => SpecifiedVerticalAlign::Percent(fraction),
-            SpecifiedLength::Auto => return Err(()),
+            SpecifiedLength::Calc(..) | SpecifiedLength::Auto => return Err(()),
         },
     )
 }

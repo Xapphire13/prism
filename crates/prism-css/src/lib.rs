@@ -7,6 +7,7 @@
 //! page, such as which element is hovered, for `:hover` and `:active`, and
 //! [`compute_styles_for`] the [`Media`] it's shown on, for `@media`.
 
+mod calc;
 mod cascade;
 mod color;
 mod custom;
@@ -28,7 +29,7 @@ pub use selector::ElementState;
 pub use style::ComputedStyle;
 pub use stylesheet::Stylesheet;
 pub use values::{
-    BorderSide, BorderStyle, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight,
+    BorderSide, BorderStyle, BoxSizing, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight,
     GenericFontFamily, LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Overflow,
     Position, Side, TextAlign, TextDecorationLine, TextDecorationStyle, VerticalAlign, Visibility,
     WhiteSpace,

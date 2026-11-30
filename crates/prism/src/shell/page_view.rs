@@ -859,6 +859,11 @@ mod tests {
     }
 
     #[test]
+    fn sizing_page_is_all_green() {
+        assert_bars_green("sizing", 9);
+    }
+
+    #[test]
     fn renders_every_test_page() {
         for name in [
             "inheritance",

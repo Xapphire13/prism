@@ -881,3 +881,82 @@ fn positioned_inline_blocks_contain_absolute_boxes() {
     assert!(approx(abs.right(), ib.right() - 5.0), "{ib:?} {abs:?}");
     assert!(approx(abs.y, ib.y + 5.0));
 }
+
+// box-sizing, min/max sizes and calc().
+
+#[test]
+fn border_box_sizes_include_padding_and_borders() {
+    let laid = Laid::new(
+        &page(
+            "div { box-sizing: border-box; width: 100px; height: 40px; padding: 10px; border: 5px solid }
+             #c { box-sizing: content-box }",
+            "<div id=b></div><div id=c></div>",
+        ),
+        400.0,
+    );
+    assert_eq!(rect(laid.get("b")), (0.0, 0.0, 100.0, 40.0));
+    assert_eq!(laid.get("b").content_rect.width, 70.0);
+    assert_eq!(rect(laid.get("c")).2, 130.0);
+}
+
+#[test]
+fn widths_stay_within_their_limits() {
+    let laid = Laid::new(
+        &page(
+            "#max { max-width: 100px; margin: 0 auto } #min { width: 10px; min-width: 50% }
+             #both { width: 300px; max-width: 50%; min-width: 120px }
+             #bb { box-sizing: border-box; max-width: 100px; padding: 0 10px }",
+            "<div id=max>x</div><div id=min>x</div><div id=both>x</div><div id=bb>x</div>",
+        ),
+        200.0,
+    );
+    // A limited auto width is centred by auto margins.
+    assert_eq!(rect(laid.get("max")).0, 50.0);
+    assert_eq!(rect(laid.get("max")).2, 100.0);
+    assert_eq!(rect(laid.get("min")).2, 100.0);
+    // min-width wins over max-width.
+    assert_eq!(rect(laid.get("both")).2, 120.0);
+    assert_eq!(rect(laid.get("bb")).2, 100.0);
+}
+
+#[test]
+fn heights_stay_within_their_limits() {
+    let laid = Laid::new(
+        &page(
+            "#min { min-height: 50px } #max { max-height: 10px; overflow: hidden }
+             #inner { height: 100px } #pct { min-height: 50% }",
+            "<div id=min>x</div><div id=max><div id=inner></div></div><div id=pct></div>",
+        ),
+        200.0,
+    );
+    assert_eq!(rect(laid.get("min")).3, 50.0);
+    assert_eq!(rect(laid.get("max")).3, 10.0);
+    // A percentage of an auto-height parent doesn't apply.
+    assert_eq!(rect(laid.get("pct")).3, 0.0);
+}
+
+#[test]
+fn calc_widths_resolve_against_the_containing_block() {
+    let laid = Laid::new(
+        &page(
+            "#c { width: calc(100% - 20px); margin-left: calc(5% + 1px) }",
+            "<div id=c>x</div>",
+        ),
+        200.0,
+    );
+    assert_eq!(rect(laid.get("c")).0, 11.0);
+    assert_eq!(rect(laid.get("c")).2, 180.0);
+}
+
+#[test]
+fn limits_apply_to_shrink_to_fit_boxes() {
+    let laid = Laid::new(
+        &page(
+            ".ib { display: inline-block; max-width: 60px } #abs { position: absolute; min-width: 90px }",
+            "<span class=ib id=ib>some longer words here</span><div id=abs>x</div>",
+        ),
+        400.0,
+    );
+    assert_eq!(rect(laid.get("ib")).2, 60.0);
+    assert_eq!(rect(laid.get("abs")).2, 90.0);
+}

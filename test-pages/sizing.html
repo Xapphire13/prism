@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sizing</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  /* Each slot is a red box 400px by 32px; the green box inside must fill it exactly. */
+  .slot { position: relative; width: 400px; height: 32px; margin: 4px 0; background: #c62828; }
+  .fill { height: 32px; background: #2e7d32; color: white; line-height: 32px; }
+  .fill span { padding-left: 10px; }
+  .fill.text { padding-left: 10px; }
+
+  #border-box .fill { box-sizing: border-box; width: 400px; height: 32px; padding: 0 30px; border: 2px solid #2e7d32; line-height: 28px; }
+  #content-box .fill { width: 340px; padding: 0 28px; border: 2px solid #2e7d32; height: 28px; line-height: 28px; }
+  #max .fill { width: 900px; max-width: 100%; }
+  #min .fill { width: 10px; min-width: 100%; }
+  #calc .fill { width: calc(100% - 100px); margin-left: calc(25% + 0px); padding-left: 0; }
+  #calc-left { position: absolute; left: 0; top: 0; width: calc(10% * 2.5); height: 32px; background: #2e7d32; }
+  #nested .fill { width: calc((100% + 20px) / 2 - 10px); display: inline-block; vertical-align: top; }
+  #min-height .fill { height: auto; min-height: 32px; line-height: 20px; }
+  #max-height { overflow: hidden; }
+  #max-height .fill { height: auto; max-height: 32px; line-height: 20px; }
+  #clamp .fill { width: clamp(100px, 900px, 400px); }
+</style>
+</head>
+<body>
+<h1>Sizing</h1>
+<p class="intro">Each red slot is 400 by 32 pixels. Every green box should fill its slot exactly: any red
+showing means a size came out wrong.</p>
+
+<section>
+  <h2>box-sizing</h2>
+  <div class="slot" id="border-box"><div class="fill">border-box: 400px includes the padding and border</div></div>
+  <div class="slot" id="content-box"><div class="fill">content-box: 340px plus padding and border</div></div>
+</section>
+
+<section>
+  <h2>Limits</h2>
+  <div class="slot" id="max"><div class="fill"><span>max-width: 100% caps a 900px width</span></div></div>
+  <div class="slot" id="min"><div class="fill"><span>min-width: 100% raises a 10px width</span></div></div>
+  <div class="slot" id="min-height"><div class="fill"><span>min-height raises a short box</span></div></div>
+  <div class="slot" id="max-height"><div class="fill"><span>max-height caps a tall box</span><br>second line<br>third line</div></div>
+</section>
+
+<section>
+  <h2>calc()</h2>
+  <div class="slot" id="calc"><div id="calc-left"></div><div class="fill"><span>calc(100% - 100px) after calc(25%)</span></div></div>
+  <div class="slot" id="nested"><div class="fill"><span>(100% + 20px) / 2 - 10px</span></div><div class="fill"><span>twice</span></div></div>
+  <div class="slot" id="clamp"><div class="fill"><span>clamp(100px, 900px, 400px)</span></div></div>
+</section>
+</body>
+</html>

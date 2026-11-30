@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock};
 
 use crate::Color;
 use crate::custom::CustomProperties;
+use crate::values::BoxSizing;
 use crate::values::{
     BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
     LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, Overflow, Position,
@@ -63,6 +64,16 @@ pub struct ComputedStyle {
     pub word_spacing: f32,
     /// Extra space between letters, in px. Inherited.
     pub letter_spacing: f32,
+    /// Which box `width`, `height` and their limits size.
+    pub box_sizing: BoxSizing,
+    /// `Auto` for no minimum.
+    pub min_width: LengthPercentageAuto,
+    /// `Auto` for no maximum (`none`).
+    pub max_width: LengthPercentageAuto,
+    /// `Auto` for no minimum.
+    pub min_height: LengthPercentageAuto,
+    /// `Auto` for no maximum (`none`).
+    pub max_height: LengthPercentageAuto,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -103,6 +114,11 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     text_indent: LengthPercentage::Px(0.0),
     word_spacing: 0.0,
     letter_spacing: 0.0,
+    box_sizing: BoxSizing::ContentBox,
+    min_width: LengthPercentageAuto::Auto,
+    max_width: LengthPercentageAuto::Auto,
+    min_height: LengthPercentageAuto::Auto,
+    max_height: LengthPercentageAuto::Auto,
     custom_properties: CustomProperties::empty(),
 });
 

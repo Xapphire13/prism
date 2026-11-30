@@ -472,6 +472,9 @@ impl Context<'_> {
                 *style.padding.get_mut(side) = match self.length_percentage_auto(style, *length) {
                     LengthPercentageAuto::Px(px) => LengthPercentage::Px(px),
                     LengthPercentageAuto::Percent(fraction) => LengthPercentage::Percent(fraction),
+                    LengthPercentageAuto::Calc { px, percent } => {
+                        LengthPercentage::Calc { px, percent }
+                    }
                     LengthPercentageAuto::Auto => LengthPercentage::Px(0.0),
                 };
             }
@@ -562,6 +565,9 @@ impl Context<'_> {
                 style.text_indent = match self.length_percentage_auto(style, *length) {
                     LengthPercentageAuto::Px(px) => LengthPercentage::Px(px),
                     LengthPercentageAuto::Percent(f) => LengthPercentage::Percent(f),
+                    LengthPercentageAuto::Calc { px, percent } => {
+                        LengthPercentage::Calc { px, percent }
+                    }
                     LengthPercentageAuto::Auto => LengthPercentage::Px(0.0),
                 };
             }
@@ -570,6 +576,19 @@ impl Context<'_> {
             }
             (L::LetterSpacing, SpecifiedValue::Spacing(length)) => {
                 style.letter_spacing = self.length(style, *length);
+            }
+            (L::BoxSizing, SpecifiedValue::BoxSizing(sizing)) => style.box_sizing = *sizing,
+            (L::MinWidth, SpecifiedValue::Length(length)) => {
+                style.min_width = self.length_percentage_auto(style, *length);
+            }
+            (L::MaxWidth, SpecifiedValue::Length(length)) => {
+                style.max_width = self.length_percentage_auto(style, *length);
+            }
+            (L::MinHeight, SpecifiedValue::Length(length)) => {
+                style.min_height = self.length_percentage_auto(style, *length);
+            }
+            (L::MaxHeight, SpecifiedValue::Length(length)) => {
+                style.max_height = self.length_percentage_auto(style, *length);
             }
             (id, value) => unreachable!("{value:?} isn't a value of {id:?}"),
         }
@@ -583,6 +602,10 @@ impl Context<'_> {
         match length {
             SpecifiedLength::Length(length) => LengthPercentageAuto::Px(self.length(style, length)),
             SpecifiedLength::Percent(fraction) => LengthPercentageAuto::Percent(fraction),
+            SpecifiedLength::Calc(length, percent) => LengthPercentageAuto::Calc {
+                px: self.length(style, length),
+                percent,
+            },
             SpecifiedLength::Auto => LengthPercentageAuto::Auto,
         }
     }
@@ -638,5 +661,10 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::TextIndent => style.text_indent = source.text_indent,
         L::WordSpacing => style.word_spacing = source.word_spacing,
         L::LetterSpacing => style.letter_spacing = source.letter_spacing,
+        L::BoxSizing => style.box_sizing = source.box_sizing,
+        L::MinWidth => style.min_width = source.min_width,
+        L::MaxWidth => style.max_width = source.max_width,
+        L::MinHeight => style.min_height = source.min_height,
+        L::MaxHeight => style.max_height = source.max_height,
     }
 }

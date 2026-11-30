@@ -18,6 +18,7 @@ use crate::values::{
     parse_vertical_align, parse_z_index, position_keyword, text_align_keyword,
     text_decoration_style_keyword, visibility_keyword, white_space_keyword,
 };
+use crate::values::{BoxSizing, box_sizing_keyword};
 
 /// A supported longhand property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,6 +56,11 @@ pub(crate) enum LonghandId {
     TextIndent,
     WordSpacing,
     LetterSpacing,
+    BoxSizing,
+    MinWidth,
+    MaxWidth,
+    MinHeight,
+    MaxHeight,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -62,7 +68,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 51;
+    pub(crate) const COUNT: usize = 56;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -121,6 +127,11 @@ impl LonghandId {
             Self::TextIndent,
             Self::WordSpacing,
             Self::LetterSpacing,
+            Self::BoxSizing,
+            Self::MinWidth,
+            Self::MaxWidth,
+            Self::MinHeight,
+            Self::MaxHeight,
         ]
     };
 
@@ -161,6 +172,11 @@ impl LonghandId {
             Self::TextIndent => 48,
             Self::WordSpacing => 49,
             Self::LetterSpacing => 50,
+            Self::BoxSizing => 51,
+            Self::MinWidth => 52,
+            Self::MaxWidth => 53,
+            Self::MinHeight => 54,
+            Self::MaxHeight => 55,
         }
     }
 
@@ -224,6 +240,7 @@ pub(crate) enum SpecifiedValue {
     VerticalAlign(SpecifiedVerticalAlign),
     /// `word-spacing` or `letter-spacing`.
     Spacing(Length),
+    BoxSizing(BoxSizing),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -290,6 +307,11 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         "text-indent" => one(L::TextIndent),
         "word-spacing" => one(L::WordSpacing),
         "letter-spacing" => one(L::LetterSpacing),
+        "box-sizing" | "-webkit-box-sizing" | "-moz-box-sizing" => one(L::BoxSizing),
+        "min-width" => one(L::MinWidth),
+        "max-width" => one(L::MaxWidth),
+        "min-height" => one(L::MinHeight),
+        "max-height" => one(L::MaxHeight),
         "font" => Some(vec![
             L::FontStyle,
             L::FontWeight,
@@ -482,6 +504,34 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
             },
         )?,
         L::WordSpacing | L::LetterSpacing => SpecifiedValue::Spacing(parse_spacing(input)?),
+        L::BoxSizing => SpecifiedValue::BoxSizing(parse_keyword(input, box_sizing_keyword)?),
+        L::MinWidth | L::MinHeight | L::MaxWidth | L::MaxHeight => {
+            // `auto` for minimums and `none` for maximums both mean no
+            // limit; content-based keywords count as no limit too.
+            let is_max = matches!(id, L::MaxWidth | L::MaxHeight);
+            let none = input.try_parse(|i| {
+                let name = i.expect_ident_cloned()?;
+                match_ignore_ascii_case! { &name,
+                    "auto" if !is_max => Ok(()),
+                    "none" if is_max => Ok(()),
+                    "min-content" | "max-content" | "fit-content" | "-webkit-fit-content"
+                        | "-moz-fit-content" => Ok(()),
+                    _ => Err(cssparser::ParseError::<()>::custom(())),
+                }
+            });
+            if none.is_ok() {
+                SpecifiedValue::Length(SpecifiedLength::Auto)
+            } else {
+                length(
+                    input,
+                    LengthRules {
+                        percent: true,
+                        auto: false,
+                        negative: false,
+                    },
+                )?
+            }
+        }
     })
 }
 

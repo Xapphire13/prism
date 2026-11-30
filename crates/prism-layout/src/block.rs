@@ -3,7 +3,7 @@
 //! positioned boxes.
 
 use parley::{FontContext, LayoutContext};
-use prism_css::{ComputedStyle, Edges, LengthPercentageAuto, Position, Side};
+use prism_css::{BoxSizing, ComputedStyle, Edges, LengthPercentageAuto, Position, Side};
 
 use crate::box_tree::{BlockBox, Contents, InlineItem, Marker};
 use crate::fragment::{BoxFragment, Fragment, MarkerFragment, MarkerKind, Rect, TextBrush};
@@ -119,11 +119,10 @@ impl BlockLayout<'_> {
         let margin_vertical = |m: LengthPercentageAuto| m.resolve(cb_width).unwrap_or(0.0);
         let own_top = margin_vertical(style.margin.top);
         let own_bottom = margin_vertical(style.margin.bottom);
-        let explicit_height = height.or(match style.height {
-            LengthPercentageAuto::Auto => None,
-            LengthPercentageAuto::Px(px) => Some(px.max(0.0)),
-            LengthPercentageAuto::Percent(fraction) => cb_height.map(|h| (fraction * h).max(0.0)),
-        });
+        let sizing = Sizing::new(style, padding, border);
+        let explicit_height = height
+            .or_else(|| sizing.height(cb_height))
+            .map(|h| sizing.clamp_height(h, cb_height));
 
         let content_x = border.left + padding.left;
         let content_y = border.top + padding.top;
@@ -255,7 +254,8 @@ impl BlockLayout<'_> {
             }
         }
 
-        let content_height = explicit_height.unwrap_or(content_height);
+        let content_height =
+            explicit_height.unwrap_or_else(|| sizing.clamp_height(content_height, cb_height));
         let content_rect = Rect::new(content_x, content_y, content_width, content_height);
         let padding_rect = Rect::new(
             border.left,
@@ -354,14 +354,17 @@ impl BlockLayout<'_> {
         let static_top = pending.y - cb.y;
 
         // Across.
-        let width = style.width.resolve(cb.width).map(|w| w.max(0.0));
+        let sizing = Sizing::new(style, padding, border);
+        let width = sizing
+            .width(cb.width)
+            .map(|w| sizing.clamp_width(w, cb.width));
         let width_set = width.is_some() && !style.inset.left.is_auto();
         let (ml, mr) = (margin_left.unwrap_or(0.0), margin_right.unwrap_or(0.0));
         let (left, width) = match width {
             None => {
                 let mut shrink_to_fit = |available: f32| {
                     let (min, max) = self.intrinsic_widths(block);
-                    max.min(available.max(min))
+                    sizing.clamp_width(max.min(available.max(min)), cb.width)
                 };
                 match (left, right) {
                     (None, None) => {
@@ -377,7 +380,10 @@ impl BlockLayout<'_> {
                     }
                     (Some(left), Some(right)) => (
                         left,
-                        (cb.width - left - right - ml - mr - chrome_x).max(0.0),
+                        sizing.clamp_width(
+                            (cb.width - left - right - ml - mr - chrome_x).max(0.0),
+                            cb.width,
+                        ),
                     ),
                 }
             }
@@ -403,7 +409,7 @@ impl BlockLayout<'_> {
 
         // Down: with both insets set and no height, the box fills between.
         let (mt, mb) = (margin_top.unwrap_or(0.0), margin_bottom.unwrap_or(0.0));
-        let stretch = match (top, bottom, style.height.resolve(cb.height)) {
+        let stretch = match (top, bottom, sizing.height(Some(cb.height))) {
             (Some(top), Some(bottom), None) => {
                 Some((cb.height - top - bottom - mt - mb - chrome_y).max(0.0))
             }
@@ -463,13 +469,15 @@ impl BlockLayout<'_> {
                     let padding = resolve_edges(style, cb_width);
                     let border = border_widths(style);
                     let chrome = padding.left + padding.right + border.left + border.right;
-                    let width = match style.width.resolve(cb_width) {
-                        Some(width) => width.max(0.0),
+                    let sizing = Sizing::new(style, padding, border);
+                    let width = match sizing.width(cb_width) {
+                        Some(width) => width,
                         None => {
                             let (min, max) = self.intrinsic_widths(block);
                             max.min((cb_width - ml - mr - chrome).max(min))
                         }
                     };
+                    let width = sizing.clamp_width(width, cb_width);
                     let mut laid = self.layout_sized(block, width, ml, cb_width, None, None);
                     let fragment = &laid.fragment;
                     // A box that clips its content has its baseline at its
@@ -531,11 +539,21 @@ impl BlockLayout<'_> {
             + padding.right
             + border.left
             + border.right;
-        let (min, max) = match style.width {
-            LengthPercentageAuto::Px(width) => (width, width),
-            _ => self.intrinsic_widths(block),
+        let sizing = Sizing::new(style, padding, border);
+        let (min, max) = match style.width.fixed() {
+            Some(width) => {
+                let width = sizing.content(width, sizing.chrome_x);
+                (width, width)
+            }
+            None => self.intrinsic_widths(block),
         };
-        (min + outer, max + outer)
+        // Only fixed limits count: percentages of an unknown width don't.
+        let limit = |v: LengthPercentageAuto| v.fixed().map(|v| sizing.content(v, sizing.chrome_x));
+        let clamp = |w: f32| {
+            let w = limit(style.max_width).map_or(w, |max| w.min(max));
+            limit(style.min_width).map_or(w, |min| w.max(min))
+        };
+        (clamp(min) + outer, clamp(max) + outer)
     }
 
     /// A list item's marker, outside its content box on the first line.
@@ -585,6 +603,77 @@ impl BlockLayout<'_> {
     }
 }
 
+/// A box's `width`, `height` and their limits, as content-box sizes in
+/// px: `box-sizing: border-box` sizes include padding and borders, which
+/// come out here.
+struct Sizing<'s> {
+    style: &'s ComputedStyle,
+    chrome_x: f32,
+    chrome_y: f32,
+}
+
+impl<'s> Sizing<'s> {
+    fn new(style: &'s ComputedStyle, padding: Edges<f32>, border: Edges<f32>) -> Self {
+        Self {
+            style,
+            chrome_x: padding.left + padding.right + border.left + border.right,
+            chrome_y: padding.top + padding.bottom + border.top + border.bottom,
+        }
+    }
+
+    fn content(&self, size: f32, chrome: f32) -> f32 {
+        match self.style.box_sizing {
+            BoxSizing::ContentBox => size.max(0.0),
+            BoxSizing::BorderBox => (size - chrome).max(0.0),
+        }
+    }
+
+    /// The content width `width` asks for, or `None` for `auto`, before
+    /// the limits.
+    fn width(&self, cb_width: f32) -> Option<f32> {
+        let width = self.style.width.resolve(cb_width)?;
+        Some(self.content(width, self.chrome_x))
+    }
+
+    /// `width` within `min-width` and `max-width`.
+    fn clamp_width(&self, width: f32, cb_width: f32) -> f32 {
+        let limit =
+            |v: LengthPercentageAuto| v.resolve(cb_width).map(|v| self.content(v, self.chrome_x));
+        let mut width = width;
+        if let Some(max) = limit(self.style.max_width) {
+            width = width.min(max);
+        }
+        if let Some(min) = limit(self.style.min_width) {
+            width = width.max(min);
+        }
+        width
+    }
+
+    /// The content height `height` asks for, or `None` for `auto` or a
+    /// percentage of an indefinite height.
+    fn height(&self, cb_height: Option<f32>) -> Option<f32> {
+        let height = self.style.height.resolve_definite(cb_height)?;
+        Some(self.content(height, self.chrome_y))
+    }
+
+    /// `height` within `min-height` and `max-height`; percentages of an
+    /// indefinite height don't limit.
+    fn clamp_height(&self, height: f32, cb_height: Option<f32>) -> f32 {
+        let limit = |v: LengthPercentageAuto| {
+            v.resolve_definite(cb_height)
+                .map(|v| self.content(v, self.chrome_y))
+        };
+        let mut height = height;
+        if let Some(max) = limit(self.style.max_height) {
+            height = height.min(max);
+        }
+        if let Some(min) = limit(self.style.min_height) {
+            height = height.max(min);
+        }
+        height
+    }
+}
+
 /// Whether a block box starts a new block formatting context (CSS 2.2
 /// § 9.4.1), so its children's margins don't collapse with its own:
 /// absolutely positioned boxes, inline-blocks, and boxes that clip their
@@ -622,24 +711,29 @@ fn horizontal(
     padding: Edges<f32>,
     border: Edges<f32>,
 ) -> (f32, f32) {
+    let sizing = Sizing::new(style, padding, border);
     let left = style.margin.left.resolve(cb_width);
     let right = style.margin.right.resolve(cb_width);
-    let chrome = padding.left + padding.right + border.left + border.right;
-    match style.width.resolve(cb_width) {
+    let chrome = sizing.chrome_x;
+    // An auto width fills the line; the limits can turn it into a set one,
+    // which auto margins then centre.
+    let width = match sizing.width(cb_width) {
+        Some(width) => Some(sizing.clamp_width(width, cb_width)),
         None => {
-            let left = left.unwrap_or(0.0);
-            let width = (cb_width - left - right.unwrap_or(0.0) - chrome).max(0.0);
-            (left, width)
+            let fill = (cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0) - chrome).max(0.0);
+            let clamped = sizing.clamp_width(fill, cb_width);
+            if clamped == fill {
+                return (left.unwrap_or(0.0), fill);
+            }
+            Some(clamped)
         }
-        Some(width) => {
-            let width = width.max(0.0);
-            let remaining = cb_width - width - chrome;
-            let left = match (left, right) {
-                (None, None) => (remaining / 2.0).max(0.0),
-                (None, Some(right)) => remaining - right,
-                (Some(left), _) => left,
-            };
-            (left, width)
-        }
-    }
+    };
+    let width = width.unwrap_or(0.0);
+    let remaining = cb_width - width - chrome;
+    let left = match (left, right) {
+        (None, None) => (remaining / 2.0).max(0.0),
+        (None, Some(right)) => remaining - right,
+        (Some(left), _) => left,
+    };
+    (left, width)
 }

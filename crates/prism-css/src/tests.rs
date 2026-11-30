@@ -1248,3 +1248,68 @@ fn parses_vertical_align_and_text_spacing() {
         (VerticalAlign::Length(-2.0), 0.0)
     );
 }
+
+// calc(), box-sizing and min/max sizes.
+
+#[test]
+fn computes_calc() {
+    let style = style_with(
+        "#t { width: calc(100% - 20px); margin-left: calc(2em + 3px); padding-top: calc((1rem + 2px) * 2);
+              height: calc(50% / 2 + 1em); margin-right: -webkit-calc(10px * -1);
+              border-top: calc(1px + 1px) solid; font-size: calc(10px + 0.5em) }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(
+        style.width,
+        LengthPercentageAuto::Calc {
+            px: -20.0,
+            percent: 1.0
+        }
+    );
+    assert_eq!(style.width.resolve(200.0), Some(180.0));
+    // font-size: 10px + half the parent's 16px.
+    assert_eq!(style.font_size, 18.0);
+    assert_eq!(style.margin.left, px(39.0));
+    assert_eq!(style.padding.top, LengthPercentage::Px(36.0));
+    assert_eq!(style.height.resolve(100.0), Some(25.0 + 18.0));
+    assert_eq!(style.margin.right, px(-10.0));
+    assert_eq!(style.border.top.width, 2.0);
+}
+
+#[test]
+fn calc_min_max_clamp_and_errors() {
+    let style = style_with(
+        "#t { margin-top: min(10px, 2px, 5px); margin-bottom: max(1px, calc(2px * 3));
+              margin-left: clamp(4px, 100px, 8px); margin-right: 7px; margin-right: calc(1px + 2);
+              padding-left: 3px; padding-left: calc(10px +5px); width: calc(10px - 50%) }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.margin.top, px(2.0));
+    assert_eq!(style.margin.bottom, px(6.0));
+    assert_eq!(style.margin.left, px(8.0));
+    // Adding a number to a length, and `+` without spaces, are invalid.
+    assert_eq!(style.margin.right, px(7.0));
+    assert_eq!(style.padding.left, LengthPercentage::Px(3.0));
+    assert_eq!(style.width.resolve(100.0), Some(-40.0));
+}
+
+#[test]
+fn parses_box_sizing_and_limits() {
+    let style = style_with(
+        "#t { box-sizing: border-box; min-width: 10%; max-width: calc(100% - 1px); min-height: 2em;
+              max-height: none }",
+        "<p id=t style='font-size: 10px'>x</p>",
+    );
+    assert_eq!(style.box_sizing, BoxSizing::BorderBox);
+    assert_eq!(style.min_width, LengthPercentageAuto::Percent(0.1));
+    assert_eq!(style.max_width.resolve(100.0), Some(99.0));
+    assert_eq!(style.min_height, px(20.0));
+    assert_eq!(style.max_height, LengthPercentageAuto::Auto);
+    let style = style_with(
+        "#t { min-width: auto; max-width: max-content; max-height: auto; min-height: -1px }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.min_width, LengthPercentageAuto::Auto);
+    assert_eq!(style.max_width, LengthPercentageAuto::Auto);
+    assert_eq!(style.min_height, LengthPercentageAuto::Auto);
+}
