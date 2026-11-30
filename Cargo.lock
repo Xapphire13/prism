@@ -714,7 +714,7 @@ dependencies = [
 [[package]]
 name = "fernui"
 version = "0.0.1"
-source = "git+https://gitlab.com/Xapphire13/fernui.git?rev=3c774da97d90786b07c2b5edbea614876cb50463#3c774da97d90786b07c2b5edbea614876cb50463"
+source = "git+https://gitlab.com/Xapphire13/fernui.git?rev=feafcd7326ad2bdacb4e6d19b851cf9354ca2bfe#feafcd7326ad2bdacb4e6d19b851cf9354ca2bfe"
 dependencies = [
  "fernui-components",
  "fernui-core",
@@ -723,7 +723,7 @@ dependencies = [
 [[package]]
 name = "fernui-components"
 version = "0.0.1"
-source = "git+https://gitlab.com/Xapphire13/fernui.git?rev=3c774da97d90786b07c2b5edbea614876cb50463#3c774da97d90786b07c2b5edbea614876cb50463"
+source = "git+https://gitlab.com/Xapphire13/fernui.git?rev=feafcd7326ad2bdacb4e6d19b851cf9354ca2bfe#feafcd7326ad2bdacb4e6d19b851cf9354ca2bfe"
 dependencies = [
  "fernui-core",
 ]
@@ -731,7 +731,7 @@ dependencies = [
 [[package]]
 name = "fernui-core"
 version = "0.0.1"
-source = "git+https://gitlab.com/Xapphire13/fernui.git?rev=3c774da97d90786b07c2b5edbea614876cb50463#3c774da97d90786b07c2b5edbea614876cb50463"
+source = "git+https://gitlab.com/Xapphire13/fernui.git?rev=feafcd7326ad2bdacb4e6d19b851cf9354ca2bfe#feafcd7326ad2bdacb4e6d19b851cf9354ca2bfe"
 dependencies = [
  "arboard",
  "objc2 0.5.3",
@@ -748,7 +748,7 @@ dependencies = [
 [[package]]
 name = "fernui-lucide"
 version = "0.0.1"
-source = "git+https://gitlab.com/Xapphire13/fernui.git?rev=3c774da97d90786b07c2b5edbea614876cb50463#3c774da97d90786b07c2b5edbea614876cb50463"
+source = "git+https://gitlab.com/Xapphire13/fernui.git?rev=feafcd7326ad2bdacb4e6d19b851cf9354ca2bfe#feafcd7326ad2bdacb4e6d19b851cf9354ca2bfe"
 dependencies = [
  "fernui-core",
 ]

@@ -6,8 +6,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
-use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use fernui::prelude::*;
@@ -16,7 +14,7 @@ use fernui::request_pointer_move;
 use fernui::vello::kurbo::{Affine, Rect};
 use fernui::vello::peniko::Fill;
 use fernui::{
-    Appearance, Constraints, CursorIcon, Event, EventCx, Flex, Insets, LayoutCx, Modifiers, Node,
+    Appearance, Constraints, CursorIcon, Event, EventCx, Insets, LayoutCx, Modifiers, Node,
     PaintCx, Point, Role, Size, Widget,
 };
 use prism_css::{Cursor, ElementState, Styles, compute_styles_with_state};
@@ -52,7 +50,9 @@ pub fn page_view(navigator: Navigator) -> impl View {
     // Pages are white, whatever the window's appearance, so the scroll
     // indicator over them takes the light one, as a dark one over a
     // white page would vanish.
-    LightAppearance(scroll_view(PageCanvas::new(page).interactive(interaction)).offset(offset))
+    scroll_view(PageCanvas::new(page).interactive(interaction))
+        .offset(offset)
+        .appearance(Appearance::Light)
         .fill()
         .overlay(
             Alignment::BOTTOM_LEADING,
@@ -69,45 +69,6 @@ pub fn page_view(navigator: Navigator) -> impl View {
         // lift it off the material.
         .border(1.0, ThemeColor::Separator)
         .shadow(Shadow::CARD)
-}
-
-/// Paints its content in the light appearance, whatever the window's.
-struct LightAppearance<V>(V);
-
-impl<V: View> View for LightAppearance<V> {
-    fn build(self) -> Box<dyn Widget> {
-        Box::new(LightAppearanceWidget(self.0.build()))
-    }
-}
-
-struct LightAppearanceWidget(Box<dyn Widget>);
-
-impl Widget for LightAppearanceWidget {
-    fn layout(&mut self, cx: &mut LayoutCx, constraints: Constraints) -> Size {
-        self.0.layout(cx, constraints)
-    }
-
-    fn flex(&mut self) -> Flex {
-        self.0.flex()
-    }
-
-    fn paint(&mut self, cx: &mut PaintCx, origin: Point) {
-        let appearance = std::mem::replace(&mut cx.appearance, Appearance::Light);
-        self.0.paint(cx, origin);
-        cx.appearance = appearance;
-    }
-
-    fn event(&mut self, cx: &mut EventCx, event: &Event) {
-        self.0.event(cx, event);
-    }
-
-    fn semantics(&self, origin: Point) -> Option<Node> {
-        self.0.semantics(origin)
-    }
-
-    fn corner_radius(&self) -> f64 {
-        self.0.corner_radius()
-    }
 }
 
 /// Where the hovered link goes, in a small bubble over the page's bottom
@@ -255,7 +216,7 @@ struct PageCanvasWidget {
 
 /// How long the page must stay still under the pointer before what's
 /// under it is hovered.
-const HOVER_DELAY: Duration = Duration::from_millis(100);
+pub(crate) const HOVER_DELAY: Duration = Duration::from_millis(100);
 
 /// Tracks the page scrolling under a still pointer, to hover what's under
 /// it once it settles.
@@ -263,7 +224,7 @@ const HOVER_DELAY: Duration = Duration::from_millis(100);
 struct Scrolling {
     /// The page point under the pointer as of the last move it caused.
     point: Cell<Option<Point>>,
-    /// When that point last changed.
+    /// When that point last changed, by [`fernui::now`].
     moved: Cell<Option<Instant>>,
     /// Whether a task is waiting to redraw once scrolling settles.
     waiting: Cell<bool>,
@@ -273,7 +234,7 @@ impl Scrolling {
     /// Whether the page has been still under the pointer, at `point`, for
     /// [`HOVER_DELAY`]. If it hasn't, a pointer move comes once it has.
     fn settled(self: &Rc<Self>, point: Point) -> bool {
-        let now = Instant::now();
+        let now = fernui::now();
         if self.point.replace(Some(point)) != Some(point) {
             self.moved.set(Some(now));
         }
@@ -288,10 +249,9 @@ impl Scrolling {
             fernui::spawn(async move {
                 // Each scroll pushes the deadline back.
                 while let Some(moved) = this.moved.get()
-                    && let Some(left) = (moved + HOVER_DELAY).checked_duration_since(Instant::now())
-                    && !left.is_zero()
+                    && fernui::now() < moved + HOVER_DELAY
                 {
-                    sleep(left).await;
+                    fernui::sleep_until(moved + HOVER_DELAY).await;
                 }
                 this.waiting.set(false);
                 request_pointer_move();
@@ -300,32 +260,6 @@ impl Scrolling {
         }
         false
     }
-}
-
-/// Finishes after `duration`, timed on a thread of its own, since FernUI
-/// has no timers.
-fn sleep(duration: Duration) -> impl Future<Output = ()> {
-    /// Whether the time is up, and the task to wake when it is.
-    type Shared = Arc<Mutex<(bool, Option<Waker>)>>;
-    let shared: Shared = Arc::default();
-    let timer = shared.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(duration);
-        let mut state = timer.lock().unwrap();
-        state.0 = true;
-        if let Some(waker) = state.1.take() {
-            waker.wake();
-        }
-    });
-    std::future::poll_fn(move |cx| {
-        let mut state = shared.lock().unwrap();
-        if state.0 {
-            Poll::Ready(())
-        } else {
-            state.1 = Some(cx.waker().clone());
-            Poll::Pending
-        }
-    })
 }
 
 impl PageCanvasWidget {
@@ -386,15 +320,14 @@ impl PageCanvasWidget {
         });
     }
 
-    /// Handles the pointer moving to page point `point`, or the page
-    /// moving under it. A page scrolled under a still pointer is hovered
-    /// only once it settles: hovering each element that passes under the
-    /// pointer would restyle the page for every one, so browsers wait too.
-    fn pointer_moved(&mut self, point: Point) {
-        let viewport = Point::new(point.x, point.y - self.offset());
-        // FernUI sends the same move for both, so a move that leaves the
-        // pointer where it was in the viewport is the page moving.
-        let scrolled = self.pointer.viewport == Some(viewport)
+    /// Handles the pointer moving to page point `point`, or, for a
+    /// `synthetic` move, the page moving under a still pointer. A page
+    /// scrolled under the pointer is hovered only once it settles:
+    /// hovering each element that passes under the pointer would restyle
+    /// the page for every one, so browsers wait too. A new page showing
+    /// under the pointer is hovered at once.
+    fn pointer_moved(&mut self, point: Point, synthetic: bool) {
+        let scrolled = synthetic
             && self.pointer.tested.is_some_and(|tested| tested != point)
             && self.pointer.press.is_none();
         if scrolled && !self.scrolling.settled(point) {
@@ -528,10 +461,13 @@ impl Widget for PageCanvasWidget {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) {
         match *event {
-            Event::PointerMove(point) => {
-                self.pointer_moved(point);
+            Event::PointerMove {
+                position,
+                synthetic,
+            } => {
+                self.pointer_moved(position, synthetic);
                 // Asked on every move, or the window shows the arrow.
-                cx.set_cursor(cursor_icon(self.pointer.cursor));
+                cx.set_cursor(pointer_cursor(self.pointer.cursor));
             }
             Event::PointerLeave => self.pointer_left(),
             Event::PointerDown {
@@ -572,12 +508,15 @@ impl Widget for PageCanvasWidget {
     }
 }
 
-/// The pointer's icon for a CSS `cursor`. `auto` should have been
-/// resolved already; it and `none`, which FernUI can't show, get the
-/// arrow.
-fn cursor_icon(cursor: Cursor) -> CursorIcon {
-    match cursor {
-        Cursor::Auto | Cursor::Default | Cursor::None => CursorIcon::Default,
+/// What the pointer shows for a CSS `cursor`: `none` hides it. `auto`
+/// should have been resolved already; it gets the arrow.
+///
+/// `Cursor` here is the CSS keyword, `prism_css::Cursor`, which this
+/// module imports over the FernUI prelude's; FernUI's is named in full.
+fn pointer_cursor(cursor: Cursor) -> fernui::Cursor {
+    let icon = match cursor {
+        Cursor::None => return fernui::Cursor::Hidden,
+        Cursor::Auto | Cursor::Default => CursorIcon::Default,
         Cursor::ContextMenu => CursorIcon::ContextMenu,
         Cursor::Help => CursorIcon::Help,
         Cursor::Pointer => CursorIcon::Pointer,
@@ -611,7 +550,8 @@ fn cursor_icon(cursor: Cursor) -> CursorIcon {
         Cursor::AllScroll => CursorIcon::AllScroll,
         Cursor::ZoomIn => CursorIcon::ZoomIn,
         Cursor::ZoomOut => CursorIcon::ZoomOut,
-    }
+    };
+    fernui::Cursor::Icon(icon)
 }
 
 /// Sets `signal` to `value` unless it already holds it, so readers don't

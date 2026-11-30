@@ -2,8 +2,8 @@
 
 use fernui::prelude::*;
 use fernui::{
-    Constraints, Event, EventCx, Flex, Focus, FocusHandle, LayoutCx, Node, PaintCx, Point, Size,
-    Widget,
+    Constraints, Event, EventCx, Flex, Focus, FocusHandle, LayoutCx, Node, PaintCx, Point, Role,
+    Size, Widget,
 };
 
 /// Lets `content` take keyboard focus through `handle`, e.g. so the page
@@ -11,7 +11,8 @@ use fernui::{
 /// it focuses it too.
 pub fn focus_target(handle: FocusHandle, content: impl View) -> impl View {
     FocusTarget {
-        content: content.on_click(move || handle.focus()),
+        // A container a click focuses, not a button.
+        content: content.on_click(move || handle.focus()).role(Role::Group),
         handle,
     }
 }

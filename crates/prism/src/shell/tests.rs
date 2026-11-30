@@ -830,8 +830,12 @@ fn scrolling_under_a_still_pointer_hovers_once_it_settles() {
     assert_eq!(pixels_near(&scrolling, green), 0);
     assert_eq!(window.cursor(), CursorIcon::Pointer, "the link's, still");
 
-    // Still for a moment: now it's hovered.
-    settle(&mut window);
+    // Not until the page has been still for the whole delay...
+    let just_short = page_view::HOVER_DELAY - Duration::from_millis(1);
+    window.advance(just_short);
+    assert!(pixels_near(&window_pixels(&mut window), red) > 10_000);
+    // ...and then it's hovered.
+    window.advance(Duration::from_millis(1));
     let settled = window_pixels(&mut window);
     assert!(pixels_near(&settled, green) > 10_000, "the box turns green");
     assert_eq!(pixels_near(&settled, red), 0);
@@ -1025,6 +1029,21 @@ fn the_pointer_shows_the_pages_cursor() {
     assert_eq!(cursor_at(&mut window, NEXT), CursorIcon::Pointer);
     // Off the page, over the sidebar, it's the arrow again.
     window.hover(100.0, 700.0);
+    assert_eq!(window.cursor(), CursorIcon::Default);
+}
+
+#[test]
+fn cursor_none_hides_the_pointer() {
+    let page = TempPage::new(
+        "cursor-none",
+        "<title>Hidden</title><style>body { margin: 0 }          div { height: 200px }</style>         <div style='cursor: none'></div><div></div>",
+    );
+    let mut window = window(navigator(page.url()));
+    settle(&mut window);
+    hover_page(&mut window, (300.0, 100.0));
+    assert_eq!(window.cursor(), fernui::Cursor::Hidden);
+    // It shows again off that element.
+    hover_page(&mut window, (300.0, 300.0));
     assert_eq!(window.cursor(), CursorIcon::Default);
 }
 
