@@ -8,6 +8,7 @@
 
 mod cascade;
 mod color;
+mod custom;
 mod properties;
 mod rule_index;
 mod selector;
@@ -17,6 +18,7 @@ mod values;
 
 pub use cascade::{Styles, compute_styles, compute_styles_with_state, user_agent_stylesheet};
 pub use color::Color;
+pub use custom::CustomProperties;
 pub use selector::ElementState;
 pub use style::ComputedStyle;
 pub use stylesheet::Stylesheet;

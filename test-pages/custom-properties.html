@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Custom properties and var()</title>
+<style>
+  :root {
+    --green: #2e7d32;
+    --red: #c62828;
+    --ok: var(--green);
+    --space: 6px 10px;
+    --border-width: 3px;
+    --border-style: solid;
+    --border: var(--border-width) var(--border-style) #fff;
+    --loop-a: var(--loop-b);
+    --loop-b: var(--loop-a);
+  }
+  body { font-family: -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; margin: 24px;
+         color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .check { padding: var(--space); margin: 4px 0; background: var(--red); color: white; }
+
+  #direct { background: var(--green); }
+  #chained { background: var(--ok); }
+  #fallback { background: var(--missing, var(--green)); }
+  #nested-fallback { background: var(--missing, var(--also-missing, #2e7d32)); }
+  .scope { --local: #2e7d32; }
+  #inherited { background: var(--local); }
+  #overridden { --ok: #2e7d32; background: var(--ok); }
+  #cycle { background: var(--loop-a, var(--green)); }
+  #important { --tone: #2e7d32 !important; }
+  #important { --tone: #c62828; background: var(--tone); }
+  #shorthand { border: var(--border); }
+  #shorthand-ok { background: var(--green); }
+  /* A var() that substitutes to something invalid makes the property unset:
+     background-color's initial value, transparent, over the green section. */
+  .on-green { background: var(--green); padding: 4px; }
+  #invalid { background: var(--space); }
+  #initial { --ok: initial; background: var(--ok, #2e7d32); }
+  #case { --Green: #c62828; background: var(--green); }
+</style>
+</head>
+<body>
+<h1>Custom properties and var()</h1>
+<p class="intro">Every bar should be green, with white text. The bars' padding (6px 10px) itself comes from a
+custom property. The font is the system font (via <code>-apple-system</code>).</p>
+
+<section>
+  <h2>Substitution</h2>
+  <div class="check" id="direct">var(--green) is green</div>
+  <div class="check" id="chained">--ok refers to --green</div>
+  <div class="check" id="fallback">a missing property uses its fallback</div>
+  <div class="check" id="nested-fallback">fallbacks can hold var() too</div>
+</section>
+
+<section>
+  <h2>Cascade and inheritance</h2>
+  <div class="scope"><div class="check" id="inherited">custom properties inherit from a parent</div></div>
+  <div class="check" id="overridden">an element can redefine one for itself</div>
+  <div class="check" id="important">!important wins for custom properties too</div>
+  <div class="check" id="initial">initial removes a value, so the fallback is used</div>
+  <div class="check" id="case">names are case-sensitive: --Green isn't --green</div>
+</section>
+
+<section>
+  <h2>Edge cases</h2>
+  <div class="check" id="cycle">a reference cycle is invalid, so the fallback is used</div>
+  <div class="check" id="shorthand-ok"><span id="shorthand">a shorthand through var(): this text has a thick
+    white border</span></div>
+  <div class="on-green"><div class="check" id="invalid">an invalid substitution is transparent, over green</div></div>
+</section>
+</body>
+</html>

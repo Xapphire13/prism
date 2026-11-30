@@ -3,6 +3,7 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::Color;
+use crate::custom::CustomProperties;
 use crate::values::{
     BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
     LengthPercentage, LengthPercentageAuto, LineHeight, ListStyleType, TextAlign,
@@ -44,6 +45,8 @@ pub struct ComputedStyle {
     pub text_decoration_color: Color,
     /// The pointer over this element. Inherited.
     pub cursor: Cursor,
+    /// Custom properties (`--name`), all inherited.
+    pub custom_properties: Arc<CustomProperties>,
 }
 
 static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
@@ -71,6 +74,7 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     text_decoration_style: TextDecorationStyle::Solid,
     text_decoration_color: Color::BLACK,
     cursor: Cursor::Auto,
+    custom_properties: CustomProperties::empty(),
 });
 
 impl ComputedStyle {

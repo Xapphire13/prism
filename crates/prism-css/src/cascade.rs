@@ -2,16 +2,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Index;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use prism_dom::{Document, NodeData, NodeId};
 use selectors::parser::AncestorHashes;
 
-use crate::properties::{CssWideKeyword, Declaration, LonghandId, SpecifiedValue};
+use crate::custom::{
+    CustomDeclaration, CustomProperties, UnparsedValue, compute_custom_properties, substitute,
+};
+use crate::properties::{CssWideKeyword, LonghandId, SpecifiedValue, parse_property};
 use crate::rule_index::RuleIndex;
 use crate::selector::{ElementState, Matcher, StateTested, ancestor_hashes};
 use crate::style::ComputedStyle;
-use crate::stylesheet::{StyleRule, Stylesheet, parse_declarations};
+use crate::stylesheet::{DeclarationBlock, StyleRule, Stylesheet, parse_declarations};
 use crate::values::{
     Length, LengthPercentage, LengthPercentageAuto, LineHeight, MEDIUM_BORDER_WIDTH,
     SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight,
@@ -124,6 +127,11 @@ impl Precedence {
     }
 }
 
+/// Longhands and their values, as one declaration expands to.
+type Longhands = Vec<(LonghandId, SpecifiedValue)>;
+
+static UNSET: SpecifiedValue = SpecifiedValue::CssWide(CssWideKeyword::Unset);
+
 /// A `style` attribute beats every selector of the same origin and
 /// importance.
 const INLINE_SPECIFICITY: u32 = u32::MAX;
@@ -193,10 +201,10 @@ pub fn compute_styles_with_state(document: &Document, state: ElementState) -> St
                     let (origin, rule) = rules[number as usize];
                     (origin, rule, &*hashes[number as usize])
                 });
-                let declarations = cascade(&mut matcher, candidates, id, inline.as_deref());
+                let cascaded = cascade(&mut matcher, candidates, id, inline.as_ref());
                 let parent = parent_index.map_or(ComputedStyle::initial(), |i| &styles.styles[i]);
                 let is_root = node.parent() == Some(NodeId::DOCUMENT);
-                let style = compute(&declarations, parent, root_font_size, is_root);
+                let style = compute(&cascaded, parent, root_font_size, is_root);
                 if is_root {
                     root_font_size = style.font_size;
                 }
@@ -231,46 +239,85 @@ fn is_css_style_element(document: &Document, id: NodeId) -> bool {
 /// [`LonghandId::index`].
 type Winners<'a> = [Option<&'a SpecifiedValue>; LonghandId::COUNT];
 
+/// What the cascade found for one element.
+struct Cascaded<'a> {
+    winners: Winners<'a>,
+    /// Its custom property declarations, in increasing precedence.
+    custom: Vec<&'a CustomDeclaration>,
+}
+
 /// Finds the declaration that wins for each longhand on the element `id`,
 /// from `rules`, the ones that might match it, in cascade order.
 fn cascade<'a>(
     matcher: &mut Matcher,
     rules: impl Iterator<Item = (Origin, &'a StyleRule, &'a [AncestorHashes])>,
     id: NodeId,
-    inline: Option<&'a [Declaration]>,
-) -> Winners<'a> {
-    let mut matched: Vec<(Precedence, &Declaration)> = Vec::new();
+    inline: Option<&'a DeclarationBlock>,
+) -> Cascaded<'a> {
+    // Each matching block with its origin and specificity, then the `style`
+    // attribute's.
+    let mut matched: Vec<(Origin, u32, &DeclarationBlock)> = Vec::new();
     for (origin, rule, hashes) in rules {
-        let Some(specificity) = matcher.matches(&rule.selectors, hashes, id) else {
-            continue;
-        };
-        matched.extend(rule.declarations.iter().map(|declaration| {
-            let precedence = Precedence::new(origin, declaration.important, specificity);
-            (precedence, declaration)
-        }));
+        if let Some(specificity) = matcher.matches(&rule.selectors, hashes, id) {
+            matched.push((origin, specificity, &rule.declarations));
+        }
     }
-    matched.extend(inline.into_iter().flatten().map(|declaration| {
-        let precedence = Precedence::new(Origin::Author, declaration.important, INLINE_SPECIFICITY);
-        (precedence, declaration)
-    }));
-    matched.sort_by_key(|&(precedence, _)| precedence);
+    matched.extend(inline.map(|inline| (Origin::Author, INLINE_SPECIFICITY, inline)));
+    let mut longhands = Vec::new();
+    let mut custom = Vec::new();
+    for &(origin, specificity, block) in &matched {
+        let precedence = |important| Precedence::new(origin, important, specificity);
+        longhands.extend(
+            block
+                .longhands
+                .iter()
+                .map(|declaration| (precedence(declaration.important), declaration)),
+        );
+        custom.extend(
+            block
+                .custom
+                .iter()
+                .map(|declaration| (precedence(declaration.important), declaration)),
+        );
+    }
+    longhands.sort_by_key(|&(precedence, _)| precedence);
+    custom.sort_by_key(|&(precedence, _)| precedence);
 
     let mut winners: Winners<'a> = [None; LonghandId::COUNT];
-    for (_, declaration) in matched {
+    for (_, declaration) in longhands {
         winners[declaration.id.index()] = Some(&declaration.value);
     }
-    winners
+    Cascaded {
+        winners,
+        custom: custom
+            .into_iter()
+            .map(|(_, declaration)| declaration)
+            .collect(),
+    }
+}
+
+/// Parses `unparsed` once its `var()`s are substituted from `custom`: the
+/// longhands it gives, or `None` if it's invalid at computed-value time.
+fn parse_unparsed(unparsed: &UnparsedValue, custom: &CustomProperties) -> Option<Longhands> {
+    let css = substitute(&unparsed.css, &mut |name| custom.get(name).map(Arc::from))?;
+    let mut input = cssparser::Parser::new(&css);
+    parse_property(&unparsed.property, &mut input).ok()
 }
 
 /// Computes an element's style from its winning declarations and its
 /// parent's style.
 fn compute(
-    winners: &Winners,
+    cascaded: &Cascaded,
     parent: &ComputedStyle,
     root_font_size: f32,
     is_root: bool,
 ) -> ComputedStyle {
     let mut style = parent.clone();
+    style.custom_properties =
+        compute_custom_properties(&parent.custom_properties, &cascaded.custom);
+    // Values with `var()`, parsed: one parse per declaration, shared by its
+    // longhands.
+    let mut parsed: Vec<(*const UnparsedValue, Option<Longhands>)> = Vec::new();
     let context = Context {
         parent,
         // While computing the root itself, rem refers to the initial size.
@@ -281,7 +328,29 @@ fn compute(
         },
     };
     for id in LonghandId::COMPUTE_ORDER {
-        match winners[id.index()] {
+        let mut winner = cascaded.winners[id.index()];
+        if let Some(SpecifiedValue::Unparsed(unparsed)) = winner {
+            let key = Arc::as_ptr(unparsed);
+            let index = match parsed.iter().position(|(k, _)| *k == key) {
+                Some(index) => index,
+                None => {
+                    parsed.push((key, parse_unparsed(unparsed, &style.custom_properties)));
+                    parsed.len() - 1
+                }
+            };
+            winner = parsed[index]
+                .1
+                .as_ref()
+                .and_then(|longhands| {
+                    longhands
+                        .iter()
+                        .find(|(longhand, _)| *longhand == id)
+                        .map(|(_, value)| value)
+                })
+                // Invalid at computed-value time: as if `unset`.
+                .or(Some(&UNSET));
+        }
+        match winner {
             Some(SpecifiedValue::CssWide(CssWideKeyword::Inherit)) => {
                 copy_property(&mut style, parent, id);
             }

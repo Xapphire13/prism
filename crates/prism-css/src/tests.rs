@@ -68,7 +68,12 @@ fn drops_only_bad_declarations() {
     let sheet = Stylesheet::parse(
         "p { color: red; frob: 1; margin-left: 10quux; padding: -1px; width: 10px; color }",
     );
-    let ids: Vec<_> = sheet.rules[0].declarations.iter().map(|d| d.id).collect();
+    let ids: Vec<_> = sheet.rules[0]
+        .declarations
+        .longhands
+        .iter()
+        .map(|d| d.id)
+        .collect();
     assert_eq!(ids, [LonghandId::Color, LonghandId::Width]);
 }
 
@@ -78,6 +83,7 @@ fn parses_important() {
         Stylesheet::parse("p { color: red !important; width: 1px ! IMPORTANT; height: 1px }");
     let important: Vec<_> = sheet.rules[0]
         .declarations
+        .longhands
         .iter()
         .map(|d| d.important)
         .collect();
@@ -88,7 +94,7 @@ fn parses_important() {
 fn unclosed_block_keeps_its_declarations() {
     let sheet = Stylesheet::parse("p { color: red } div { width: 5px;");
     assert_eq!(sheet.len(), 2);
-    assert_eq!(sheet.rules[1].declarations.len(), 1);
+    assert_eq!(sheet.rules[1].declarations.longhands.len(), 1);
 }
 
 #[test]
@@ -250,7 +256,7 @@ fn list_style_shorthand() {
 #[test]
 fn css_wide_keywords_expand_through_shorthands() {
     let sheet = Stylesheet::parse("p { margin: inherit }");
-    let declarations = &sheet.rules[0].declarations;
+    let declarations = &sheet.rules[0].declarations.longhands;
     assert_eq!(declarations.len(), 4);
     assert!(
         declarations
@@ -261,6 +267,7 @@ fn css_wide_keywords_expand_through_shorthands() {
     assert!(
         Stylesheet::parse("p { margin: 1px inherit }").rules[0]
             .declarations
+            .longhands
             .is_empty()
     );
 }
@@ -398,7 +405,7 @@ fn relative_font_weights() {
 fn absolute_units_convert_at_parse_time() {
     let sheet = Stylesheet::parse("p { border-top-width: 1in }");
     assert_eq!(
-        sheet.rules[0].declarations[0].value,
+        sheet.rules[0].declarations.longhands[0].value,
         SpecifiedValue::BorderWidth(Length::Px(96.0))
     );
 }
@@ -868,4 +875,118 @@ fn parses_cursor() {
     // Inherited.
     let style = style_with("p { cursor: wait }", "<p><span id=t>x</span>");
     assert_eq!(style.cursor, Cursor::Wait);
+}
+
+// Custom properties and var().
+
+#[test]
+fn var_substitutes_custom_properties() {
+    let style = style_with(
+        ":root { --fg: #00f; --gap: 12px } #t { color: var(--fg); margin-left: var(--gap) }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.color, color("#00f").unwrap());
+    assert_eq!(style.margin.left, px(12.0));
+}
+
+#[test]
+fn custom_properties_inherit_and_are_case_sensitive() {
+    let style = style_with(
+        "body { --Gap: 3px; --gap: 7px } #t { padding-top: var(--gap) }",
+        "<div><p id=t>x</p></div>",
+    );
+    assert_eq!(style.padding.top, LengthPercentage::Px(7.0));
+    assert_eq!(style.custom_properties.get("--Gap"), Some("3px"));
+}
+
+#[test]
+fn var_falls_back_and_missing_values_compute_as_unset() {
+    let style = style_with(
+        "body { color: #0f0 } #t { color: var(--nope); background-color: var(--nope); \
+         margin-top: var(--nope, 4px); margin-bottom: var(--nope, var(--also-nope, 2em)) }",
+        "<p id=t style='font-size: 10px'>x</p>",
+    );
+    // Inherited properties take the parent's value, others their initial one.
+    assert_eq!(style.color, color("#0f0").unwrap());
+    assert_eq!(style.background_color, Color::TRANSPARENT);
+    assert_eq!(style.margin.top, px(4.0));
+    assert_eq!(style.margin.bottom, px(20.0));
+}
+
+#[test]
+fn var_in_shorthands_and_in_custom_properties() {
+    let style = style_with(
+        ":root { --w: 2px; --style: solid; --line: var(--w) var(--style) red } \
+         #t { border: var(--line); padding: 1px var(--w) }",
+        "<p id=t>x</p>",
+    );
+    for side in Side::ALL {
+        assert_eq!(style.border.get(side).width, 2.0);
+        assert_eq!(style.border.get(side).color, color("red").unwrap());
+    }
+    assert_eq!(style.padding.top, LengthPercentage::Px(1.0));
+    assert_eq!(style.padding.left, LengthPercentage::Px(2.0));
+    assert_eq!(style.custom_properties.get("--line"), Some("2px solid red"));
+}
+
+#[test]
+fn custom_property_cycles_are_invalid() {
+    let style = style_with(
+        ":root { --a: var(--b); --b: var(--a); --c: 1px } \
+         #t { margin-top: var(--a, 5px); margin-left: var(--c) }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.custom_properties.get("--a"), None);
+    assert_eq!(style.custom_properties.get("--b"), None);
+    assert_eq!(style.margin.top, px(5.0));
+    assert_eq!(style.margin.left, px(1.0));
+}
+
+#[test]
+fn custom_properties_cascade_with_importance_and_keywords() {
+    let style = style_with(
+        "#t { --x: 1px !important } p { --x: 2px } \
+         div { --y: 3px } #t { --y: initial; --z: inherit }",
+        "<div style='--z: 9px'><p id=t style='--x: 4px'>x</p></div>",
+    );
+    assert_eq!(style.custom_properties.get("--x"), Some("1px"));
+    assert_eq!(style.custom_properties.get("--y"), None);
+    assert_eq!(style.custom_properties.get("--z"), Some("9px"));
+}
+
+#[test]
+fn var_values_are_reparsed_per_element() {
+    // The same declaration gives each element its own value.
+    let html = "<!DOCTYPE html><style>p { margin-top: var(--m) }</style>\
+                <body><div style='--m: 1px'><p id=a></p></div>\
+                <div style='--m: 2px'><p id=b></p></div>";
+    assert_eq!(style_of(html, "a").margin.top, px(1.0));
+    assert_eq!(style_of(html, "b").margin.top, px(2.0));
+}
+
+#[test]
+fn invalid_var_results_are_unset() {
+    let style = style_with(
+        ":root { --c: 12px } #t { color: var(--c); margin-top: 3px; margin-top: var(--c) var(--c) }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.color, Color::BLACK);
+    // The last declaration still wins the cascade, then fails to parse.
+    assert_eq!(style.margin.top, px(0.0));
+}
+
+#[test]
+fn vendor_system_font_names_are_system_ui() {
+    let style = style_with(
+        "#t { font-family: -apple-system, BlinkMacSystemFont, sans-serif }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(
+        &*style.font_family,
+        &[
+            FontFamily::Generic(GenericFontFamily::SystemUi),
+            FontFamily::Generic(GenericFontFamily::SystemUi),
+            FontFamily::Generic(GenericFontFamily::SansSerif),
+        ]
+    );
 }

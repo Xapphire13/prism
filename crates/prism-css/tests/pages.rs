@@ -396,3 +396,22 @@ fn kitchen_sink() {
 
     assert_eq!(page.get("footer").text_align, TextAlign::Center);
 }
+
+#[test]
+fn custom_properties() {
+    let page = Page::load("custom-properties.html");
+    for id in page.ids_with_class("check") {
+        let expected = if id == "invalid" {
+            Color::TRANSPARENT
+        } else {
+            GREEN
+        };
+        assert_eq!(page.get(&id).background_color, expected, "#{id}");
+    }
+    let border = page.get("shorthand").border;
+    assert_eq!(
+        (border.top.width, border.top.color),
+        (3.0, Color::rgb(255, 255, 255))
+    );
+    assert_eq!(page.get("direct").padding.left, LengthPercentage::Px(10.0));
+}

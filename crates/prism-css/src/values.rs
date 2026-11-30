@@ -511,7 +511,10 @@ pub(crate) fn parse_font_family(input: &mut Parser) -> Result<Vec<FontFamily>, (
                     "monospace" => Some(GenericFontFamily::Monospace),
                     "cursive" => Some(GenericFontFamily::Cursive),
                     "fantasy" => Some(GenericFontFamily::Fantasy),
-                    "system-ui" => Some(GenericFontFamily::SystemUi),
+                    // The system font's older, vendor-specific names.
+                    "system-ui" | "-apple-system" | "blinkmacsystemfont" => {
+                        Some(GenericFontFamily::SystemUi)
+                    },
                     "emoji" => Some(GenericFontFamily::Emoji),
                     "math" => Some(GenericFontFamily::Math),
                     _ => None,

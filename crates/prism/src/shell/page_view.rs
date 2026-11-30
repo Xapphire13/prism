@@ -752,6 +752,12 @@ mod tests {
     }
 
     #[test]
+    fn custom_properties_page_is_all_green() {
+        // The last bar is transparent over a green box, so it counts too.
+        assert_bars_green("custom-properties", 12);
+    }
+
+    #[test]
     fn renders_every_test_page() {
         for name in [
             "inheritance",

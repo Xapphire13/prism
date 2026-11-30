@@ -6,6 +6,7 @@ use std::sync::Arc;
 use cssparser::{Parser, match_ignore_ascii_case};
 
 use crate::color::{SpecifiedColor, parse_color};
+use crate::custom::UnparsedValue;
 use crate::values::{
     BorderStyle, Cursor, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType, Side,
     SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLength, SpecifiedLineHeight, TextAlign,
@@ -173,6 +174,9 @@ pub(crate) enum SpecifiedValue {
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
     Cursor(Cursor),
+    /// A value with `var()` in it, parsed once its element's custom
+    /// properties are known.
+    Unparsed(Arc<UnparsedValue>),
 }
 
 /// One longhand declaration, after shorthand expansion.
@@ -186,7 +190,7 @@ pub(crate) struct Declaration {
 type Longhands = Vec<(LonghandId, SpecifiedValue)>;
 
 /// The longhands a property name sets, or `None` if it isn't supported.
-fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
+pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
     use LonghandId as L;
     let side = |name: &str| match name {
         "top" => Some(Side::Top),
