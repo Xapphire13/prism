@@ -987,3 +987,19 @@ fn a_very_long_page_draws_and_scrolls() {
     assert!(scrolled != top);
     assert!(dark_pixels(&scrolled) > 10_000, "the scrolled page drew");
 }
+
+#[test]
+fn the_scroll_indicator_shows_over_a_white_page_in_dark_mode() {
+    let page = long_page();
+    let mut window = window(navigator(page.url())).appearance(Appearance::Dark);
+    settle(&mut window);
+    let pixels = window_pixels(&mut window);
+    // The strip along the page card's right edge, where the indicator is.
+    let strip: Vec<u8> = (60..790)
+        .flat_map(|y| pixels[(y * 1280 + 1255) * 4..(y * 1280 + 1268) * 4].to_vec())
+        .collect();
+    // The light appearance's indicator, black at 30% over white; the dark
+    // one, white over white, wouldn't show at all.
+    let thumb = pixels_near(&strip, [0xb3, 0xb3, 0xb3]);
+    assert!(thumb > 50, "{thumb} indicator pixels");
+}

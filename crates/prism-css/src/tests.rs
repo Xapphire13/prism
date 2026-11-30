@@ -737,6 +737,36 @@ fn styles_without_state_rules_say_so() {
 }
 
 #[test]
+fn styles_hold_across_state_changes_no_selector_notices() {
+    let html = "<!DOCTYPE html><style>a:hover { color: red } a:hover + b { color: blue }</style>\
+        <p id=p1><span id=s>text <a id=a href=x>link</a><b id=b>bold</b></span></p><p id=p2>more";
+    let document = Document::parse_html(html);
+    let id = |name| document.element_by_id(name);
+    let state = |hovered| ElementState {
+        hovered: id(hovered),
+        active: None,
+    };
+    let styles = compute_styles_with_state(&document, state("s"));
+    // From text to text: no link starts or stops being hovered.
+    assert!(styles.hold_for_state(&document, state("s"), state("p2")));
+    assert!(styles.hold_for_state(&document, state("s"), ElementState::default()));
+    // Onto the link, which changes its color and its sibling's.
+    assert!(!styles.hold_for_state(&document, state("s"), state("a")));
+    // Pressing changes nothing without `:active` rules.
+    let pressed = ElementState {
+        active: id("a"),
+        ..state("s")
+    };
+    assert!(styles.hold_for_state(&document, state("s"), pressed));
+
+    // Styles computed with the link hovered hold only while it stays so.
+    let hovered = compute_styles_with_state(&document, state("a"));
+    assert_eq!(color_of(&document, &hovered, "b"), Color::rgb(0, 0, 255));
+    assert!(!hovered.hold_for_state(&document, state("a"), state("p2")));
+    assert!(hovered.hold_for_state(&document, state("a"), state("a")));
+}
+
+#[test]
 fn link_pseudo_classes() {
     let html = "<!DOCTYPE html><style>\
         a { color: black } \

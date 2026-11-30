@@ -12,8 +12,8 @@ use fernui::reactive::request_redraw;
 use fernui::vello::kurbo::{Affine, Rect};
 use fernui::vello::peniko::Fill;
 use fernui::{
-    Constraints, Event, EventCx, Insets, LayoutCx, Modifiers, Node, PaintCx, Point, Role, Size,
-    Widget,
+    Appearance, Constraints, Event, EventCx, Flex, Insets, LayoutCx, Modifiers, Node, PaintCx,
+    Point, Role, Size, Widget,
 };
 use prism_css::{Cursor, ElementState, Styles, compute_styles_with_state};
 use prism_dom::{Document, NodeId, Url};
@@ -45,8 +45,10 @@ pub fn page_view(navigator: Navigator) -> impl View {
         cursor: signal(Cursor::Auto),
     };
     let hovered_link = interaction.hovered_link;
-    scroll_view(PageCanvas::new(page).interactive(interaction))
-        .offset(offset)
+    // Pages are white, whatever the window's appearance, so the scroll
+    // indicator over them takes the light one, as a dark one over a
+    // white page would vanish.
+    LightAppearance(scroll_view(PageCanvas::new(page).interactive(interaction)).offset(offset))
         .fill()
         .overlay(
             Alignment::BOTTOM_LEADING,
@@ -60,6 +62,45 @@ pub fn page_view(navigator: Navigator) -> impl View {
         // lift it off the material.
         .border(1.0, ThemeColor::Separator)
         .shadow(Shadow::CARD)
+}
+
+/// Paints its content in the light appearance, whatever the window's.
+struct LightAppearance<V>(V);
+
+impl<V: View> View for LightAppearance<V> {
+    fn build(self) -> Box<dyn Widget> {
+        Box::new(LightAppearanceWidget(self.0.build()))
+    }
+}
+
+struct LightAppearanceWidget(Box<dyn Widget>);
+
+impl Widget for LightAppearanceWidget {
+    fn layout(&mut self, cx: &mut LayoutCx, constraints: Constraints) -> Size {
+        self.0.layout(cx, constraints)
+    }
+
+    fn flex(&mut self) -> Flex {
+        self.0.flex()
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx, origin: Point) {
+        let appearance = std::mem::replace(&mut cx.appearance, Appearance::Light);
+        self.0.paint(cx, origin);
+        cx.appearance = appearance;
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) {
+        self.0.event(cx, event);
+    }
+
+    fn semantics(&self, origin: Point) -> Option<Node> {
+        self.0.semantics(origin)
+    }
+
+    fn corner_radius(&self) -> f64 {
+        self.0.corner_radius()
+    }
 }
 
 /// Where the hovered link goes, in a small bubble over the page's bottom
@@ -149,8 +190,8 @@ struct Rendered {
     page: Rc<Page>,
     width: f32,
     height: f32,
-    /// The state the styles were computed for: always the default for a
-    /// page whose styles don't depend on it.
+    /// The element state the styles are for. They may have been computed
+    /// for another that gives the same styles.
     state: ElementState,
     /// The page restyled for `state`, or `None` to use its own styles.
     restyled: Option<Styles>,
@@ -161,6 +202,13 @@ struct Rendered {
 impl Rendered {
     fn styles(&self) -> &Styles {
         self.restyled.as_ref().unwrap_or(&self.page.styles)
+    }
+
+    /// Whether the styles are also those for `state`, so changing to it
+    /// needs no restyle or layout.
+    fn holds_for(&self, state: ElementState) -> bool {
+        self.styles()
+            .hold_for_state(&self.page.document, self.state, state)
     }
 }
 
@@ -262,10 +310,7 @@ impl PageCanvasWidget {
             return;
         }
         self.pointer.elements = elements;
-        if self
-            .live()
-            .is_some_and(|r| r.page.styles.depends_on_element_state())
-        {
+        if self.live().is_some_and(|r| !r.holds_for(elements)) {
             request_redraw();
         }
     }
@@ -309,21 +354,24 @@ impl Widget for PageCanvasWidget {
                 ..PointerState::default()
             };
         }
-        let state = if page.styles.depends_on_element_state() {
-            self.pointer.elements
-        } else {
-            ElementState::default()
-        };
+        let state = self.pointer.elements;
         let stale = self
             .rendered
             .as_ref()
-            .is_none_or(|r| !Rc::ptr_eq(&r.page, &page) || r.width != width || r.state != state);
+            .is_none_or(|r| !Rc::ptr_eq(&r.page, &page) || r.width != width || !r.holds_for(state));
+        if let Some(rendered) = &mut self.rendered
+            && !stale
+        {
+            rendered.state = state;
+        }
         if stale {
-            // Restyling and laying out the whole page again for each hover
-            // change is simple but costs a full cascade and layout, which
-            // big pages will feel.
-            let restyled = (state != ElementState::default())
-                .then(|| compute_styles_with_state(&page.document, state));
+            // Only a state change that changes how selectors match gets
+            // here, such as hovering a link with an `a:hover` rule, but it
+            // restyles and lays out the whole page, which big pages feel.
+            let unchanged =
+                page.styles
+                    .hold_for_state(&page.document, ElementState::default(), state);
+            let restyled = (!unchanged).then(|| compute_styles_with_state(&page.document, state));
             let styles = restyled.as_ref().unwrap_or(&page.styles);
             let layout = self
                 .engine

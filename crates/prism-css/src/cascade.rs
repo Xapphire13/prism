@@ -1,6 +1,6 @@
 //! Collecting style sources, the cascade, inheritance and computing values.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 use std::sync::LazyLock;
 
@@ -9,7 +9,7 @@ use selectors::parser::AncestorHashes;
 
 use crate::properties::{CssWideKeyword, Declaration, LonghandId, SpecifiedValue};
 use crate::rule_index::RuleIndex;
-use crate::selector::{ElementState, Matcher, ancestor_hashes};
+use crate::selector::{ElementState, Matcher, StateTested, ancestor_hashes};
 use crate::style::ComputedStyle;
 use crate::stylesheet::{StyleRule, Stylesheet, parse_declarations};
 use crate::values::{
@@ -33,7 +33,8 @@ pub struct Styles {
     /// Elements and text nodes to indexes in `styles`; a text node shares its
     /// parent element's entry.
     nodes: HashMap<NodeId, usize>,
-    depends_on_state: bool,
+    /// The elements selectors checked `:hover` and `:active` against.
+    tested: StateTested,
 }
 
 impl Styles {
@@ -48,8 +49,40 @@ impl Styles {
     /// [`ElementState`] gives the same styles, so there's no need to
     /// restyle when it changes.
     pub fn depends_on_element_state(&self) -> bool {
-        self.depends_on_state
+        !self.tested.hover.is_empty() || !self.tested.active.is_empty()
     }
+
+    /// Whether these styles, computed for the element state `from`, are
+    /// also the styles for `to`, so changing between them needs no
+    /// restyle.
+    ///
+    /// They are when no element selectors checked `:hover` against starts
+    /// or stops being hovered, and likewise for `:active`: matching then
+    /// gets the same answers, so it gives the same results. Moving the
+    /// pointer across plain text on a page whose only `:hover` rules are
+    /// for links, say, changes nothing.
+    pub fn hold_for_state(
+        &self,
+        document: &Document,
+        from: ElementState,
+        to: ElementState,
+    ) -> bool {
+        let unchanged = |tested: &HashSet<NodeId>, from: Option<NodeId>, to: Option<NodeId>| {
+            from == to || {
+                let from = inclusive_ancestors(document, from);
+                let to = inclusive_ancestors(document, to);
+                from.symmetric_difference(&to)
+                    .all(|id| !tested.contains(id))
+            }
+        };
+        unchanged(&self.tested.hover, from.hovered, to.hovered)
+            && unchanged(&self.tested.active, from.active, to.active)
+    }
+}
+
+/// `node` and its ancestors; none for `None`.
+fn inclusive_ancestors(document: &Document, node: Option<NodeId>) -> HashSet<NodeId> {
+    std::iter::successors(node, |&id| document.node(id).parent()).collect()
 }
 
 impl Index<NodeId> for Styles {
@@ -106,8 +139,8 @@ pub fn compute_styles(document: &Document) -> Styles {
 /// `:hover` and `:active`.
 ///
 /// Everything is recomputed, so a page restyled on every hover change
-/// costs a full cascade each time; [`Styles::depends_on_element_state`]
-/// says when that can be skipped.
+/// costs a full cascade each time; [`Styles::hold_for_state`] says when
+/// that can be skipped.
 pub fn compute_styles_with_state(document: &Document, state: ElementState) -> Styles {
     let author: Vec<Stylesheet> = document
         .descendants(NodeId::DOCUMENT)
@@ -180,7 +213,7 @@ pub fn compute_styles_with_state(document: &Document, state: ElementState) -> St
             _ => {}
         }
     }
-    styles.depends_on_state = matcher.consulted_state();
+    styles.tested = matcher.into_state_tested();
     styles
 }
 

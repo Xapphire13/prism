@@ -2,7 +2,8 @@
 //! [`Document`].
 
 use std::borrow::Borrow;
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 
 use cssparser::{ToCss, serialize_identifier};
@@ -195,15 +196,24 @@ pub(crate) struct ElementRef<'a> {
     state: &'a StateMatching,
 }
 
-/// The element state selectors match against, and whether matching has
-/// looked at it.
+/// The element state selectors match against, and which elements
+/// matching has asked about.
 #[derive(Default)]
 pub(crate) struct StateMatching {
     state: ElementState,
-    /// Set once `:hover` or `:active` has been checked. If it never is,
-    /// the matching results don't depend on the state, since no selector
-    /// got as far as asking.
-    consulted: Cell<bool>,
+    /// The elements `:hover` and `:active` have been checked against.
+    /// Matching gives the same results under another state that answers
+    /// the same for each of them, since everything else it does follows
+    /// from those answers.
+    tested: RefCell<StateTested>,
+}
+
+/// The elements `:hover` and `:active` were checked against while
+/// matching.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StateTested {
+    pub hover: HashSet<NodeId>,
+    pub active: HashSet<NodeId>,
 }
 
 impl fmt::Debug for ElementRef<'_> {
@@ -332,12 +342,13 @@ impl selectors::Element for ElementRef<'_> {
         let state = &self.state.state;
         match pseudo_class {
             PseudoClass::Hover | PseudoClass::Active => {
-                self.state.consulted.set(true);
-                let target = if *pseudo_class == PseudoClass::Hover {
-                    state.hovered
+                let mut tested = self.state.tested.borrow_mut();
+                let (target, tested) = if *pseudo_class == PseudoClass::Hover {
+                    (state.hovered, &mut tested.hover)
                 } else {
-                    state.active
+                    (state.active, &mut tested.active)
                 };
+                tested.insert(self.id);
                 is_inclusive_ancestor(self.document, self.id, target)
             }
             PseudoClass::Link | PseudoClass::AnyLink => self.is_link(),
@@ -430,7 +441,7 @@ impl<'a> Matcher<'a> {
             caches: SelectorCaches::default(),
             state: StateMatching {
                 state,
-                consulted: Cell::new(false),
+                tested: RefCell::default(),
             },
             ancestors: BloomFilter::new(),
         }
@@ -461,9 +472,10 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// Whether any selector so far has checked `:hover` or `:active`.
-    pub(crate) fn consulted_state(&self) -> bool {
-        self.state.consulted.get()
+    /// The elements selectors have checked `:hover` and `:active`
+    /// against so far.
+    pub(crate) fn into_state_tested(self) -> StateTested {
+        self.state.tested.into_inner()
     }
 
     /// The highest specificity among the selectors in `list` that match the

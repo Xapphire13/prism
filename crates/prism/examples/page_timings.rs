@@ -79,6 +79,30 @@ fn main() {
     println!("{:>16}: {}", "items", list.items.len());
     let mut scene = Scene::new();
     time("paint", || list.paint(&mut scene, Affine::IDENTITY));
+    // Scrolling: paint an 800px viewport at every 100px down the page.
+    let (mut worst, mut total, mut frames) = (Duration::ZERO, Duration::ZERO, 0);
+    let mut most_paths = 0;
+    let mut most_glyphs = 0;
+    let mut top = 0.0;
+    while top < layout.height {
+        let mut scene = Scene::new();
+        let viewport = prism_layout::Rect::new(0.0, top, width, 800.0);
+        let start = Instant::now();
+        list.paint_within(&mut scene, Affine::IDENTITY, viewport);
+        let elapsed = start.elapsed();
+        worst = worst.max(elapsed);
+        total += elapsed;
+        frames += 1;
+        most_paths = most_paths.max(scene.encoding().n_paths);
+        most_glyphs = most_glyphs.max(scene.encoding().resources.glyphs.len());
+        top += 100.0;
+    }
+    report("scroll avg", total / frames);
+    report("scroll worst", worst);
+    println!(
+        "{:>16}: {most_paths} paths, {most_glyphs} glyphs",
+        "busiest frame"
+    );
     let start = Instant::now();
     for _ in 0..100 {
         let _ = layout.hit_test(width / 2.0, layout.height / 2.0);
