@@ -1,0 +1,3 @@
+@import 'deeper/nested.css' all;
+#imported { background: #2e7d32; }
+#linked { background: #c62828; }

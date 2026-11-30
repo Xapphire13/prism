@@ -1,0 +1,8 @@
+@import url("imported.css");
+@import "never.css" supports(display: nonsense);
+#linked { background: #2e7d32; }
+#order { background: #c62828; }
+#media-link { background: #2e7d32; }
+#print, #alternate { background: #2e7d32; }
+#url { background: #2e7d32; }
+#dot { display: inline-block; width: 16px; height: 16px; vertical-align: middle; background: url(dot.svg); }

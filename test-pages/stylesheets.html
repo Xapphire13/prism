@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Linked style sheets</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  .check { padding: 6px 10px; margin: 4px 0; background: #c62828; color: white; }
+</style>
+<link rel="stylesheet" href="stylesheets/main.css">
+<link rel="stylesheet" href="stylesheets/narrow.css" media="(max-width: 600px)">
+<link rel="stylesheet" href="stylesheets/print.css" media="print">
+<link rel="alternate stylesheet" title="Other" href="stylesheets/alternate.css">
+<link rel="stylesheet" href="stylesheets/latin1.css">
+<style>
+  /* After main.css, so it wins the tie. */
+  #order { background: #2e7d32; }
+</style>
+</head>
+<body>
+<h1>Linked style sheets</h1>
+<p class="intro"><code>&lt;link rel=stylesheet&gt;</code>, <code>@import</code>, <code>media</code>, encodings and URLs. Every bar should be green.</p>
+<div class="check" id="linked">A linked sheet applies.</div>
+<div class="check" id="imported">A sheet it imports applies, before it.</div>
+<div class="check" id="nested">A sheet imported from an imported sheet applies.</div>
+<div class="check" id="order">A <code>&lt;style&gt;</code> after a link beats it.</div>
+<div class="check" id="media-link">A link with <code>media</code> applies only where it matches: green above 600px wide, blue at 600px and narrower.</div>
+<div class="check" id="print">A <code>media=print</code> link doesn't apply.</div>
+<div class="check" id="alternate">An alternate style sheet doesn't apply.</div>
+<div class="check" id="encoding">A Latin-1 sheet with <code>@charset</code> decodes: <span id="encoded"></span></div>
+<div class="check" id="url">A background image's URL is relative to its sheet: <span id="dot"></span></div>
+</body>
+</html>

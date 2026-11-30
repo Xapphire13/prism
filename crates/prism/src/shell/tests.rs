@@ -1139,3 +1139,135 @@ fn images_load_after_the_page_is_shown() {
             .is_none()
     );
 }
+
+/// The computed style of the element with id `id` on the selected tab's
+/// page.
+fn style_of(navigator: Navigator, id: &str) -> prism_css::ComputedStyle {
+    let page = navigator.browser.with(|b| b.selected_tab().page().clone());
+    let node = page.document.element_by_id(id).expect("the element");
+    page.styles()[node].clone()
+}
+
+#[test]
+fn linked_and_imported_style_sheets_load_before_the_page_shows() {
+    let addr = serve(|path, stream| match path {
+        "/" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: text/html; charset=windows-1252\r\n",
+            "<!DOCTYPE html><title>Styled</title>\
+             <link rel=stylesheet href=css/main.css>\
+             <link rel=stylesheet href=not-css.txt>\
+             <p id=p>x</p><p id=q>y</p><p id=r>z</p>",
+        ),
+        "/css/main.css" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: text/css\r\n",
+            "@import 'more.css'; #p { color: rgb(0, 128, 0); background-image: url(dot.svg) }",
+        ),
+        "/css/more.css" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: text/css\r\n",
+            "#q { color: rgb(0, 0, 255) } #p { color: red }",
+        ),
+        "/not-css.txt" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: text/plain\r\n",
+            "#r { color: red }",
+        ),
+        _ => respond(stream, "404 Not Found", "", ""),
+    });
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    go(&mut window, &format!("http://{addr}/"));
+    settle(&mut window);
+    let green = prism_css::Color::rgb(0, 128, 0);
+    let p = style_of(navigator, "p");
+    // main.css comes after what it imports, so wins.
+    assert_eq!(p.color, green);
+    assert_eq!(
+        style_of(navigator, "q").color,
+        prism_css::Color::rgb(0, 0, 255)
+    );
+    // A sheet that isn't served as CSS is ignored outside quirks mode.
+    assert_eq!(style_of(navigator, "r").color, prism_css::Color::BLACK);
+    // The background image's URL is relative to its sheet.
+    assert_eq!(
+        p.background_image[0].url().unwrap().as_str(),
+        format!("http://{addr}/css/dot.svg")
+    );
+}
+
+#[test]
+fn a_slow_style_sheet_restyles_the_page_when_it_arrives() {
+    let addr = serve(|path, stream| match path {
+        "/" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<!DOCTYPE html><title>Slow</title><link rel=stylesheet href=slow.css><p id=p>x</p>",
+        ),
+        "/slow.css" => {
+            std::thread::sleep(Duration::from_millis(2500));
+            respond(
+                stream,
+                "200 OK",
+                "Content-Type: text/css\r\n",
+                "#p { color: rgb(0, 128, 0) }",
+            );
+        }
+        _ => respond(stream, "404 Not Found", "", ""),
+    });
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    go(&mut window, &format!("http://{addr}/"));
+    // The page shows once the sheet has held it up long enough: the time
+    // limit is on the snapshot's clock, so it passes while the server
+    // holds the sheet back.
+    let start = std::time::Instant::now();
+    while selected(navigator, |t| t.title()) != "Slow" {
+        assert!(start.elapsed() < SETTLE, "the page showed");
+        window.advance(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(style_of(navigator, "p").color, prism_css::Color::BLACK);
+    settle(&mut window);
+    assert_eq!(
+        style_of(navigator, "p").color,
+        prism_css::Color::rgb(0, 128, 0)
+    );
+}
+
+#[test]
+fn a_noscript_refresh_goes_to_the_page_for_browsers_without_scripts() {
+    let addr = serve(|path, stream| match path {
+        "/" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<title>App</title><noscript><meta http-equiv=refresh content='0; url=\"/html\"'></noscript>",
+        ),
+        "/html" => respond(
+            stream,
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<title>No scripts</title>",
+        ),
+        _ => respond(stream, "404 Not Found", "", ""),
+    });
+    let navigator = navigator(welcome());
+    let mut window = window(navigator);
+    go(&mut window, &format!("http://{addr}/"));
+    settle(&mut window);
+    assert_eq!(selected(navigator, |t| t.title()), "No scripts");
+    assert_eq!(
+        selected(navigator, |t| t.url().to_string()),
+        format!("http://{addr}/html")
+    );
+    // It replaced the page it came from.
+    window.click(BACK.0, BACK.1);
+    assert_eq!(selected(navigator, |t| t.url().to_string()), WELCOME);
+}

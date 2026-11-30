@@ -4,18 +4,28 @@
 //! The shell changes the browser through a [`Navigator`] rather than
 //! directly, so every change's loads start and its cancelled loads stop.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use fernui::TaskHandle;
 use fernui::prelude::*;
+use prism_css::{Stylesheet, decode_stylesheet};
+use prism_dom::{Document, Encoding, QuirksMode};
 use prism_net::{Destination, Fetcher, NetError, Request};
 
 use crate::address::Typed;
 use crate::browser::{Browser, LoadId, LoadOutcome, LoadRequest, TabId};
-use crate::page::{Page, PageImages};
+use crate::page::{Page, PageImages, PageSheets, image_urls};
+
+/// How long a page's style sheets may hold up showing it. Those still
+/// loading then restyle the page when they arrive.
+const STYLESHEET_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The browser's state and the loads it has in flight. It's `Copy`, so
 /// views and their closures each keep one.
@@ -151,6 +161,20 @@ impl Navigator {
                         Err(err) => Page::load_failed(&url, &err),
                     };
                     images = Some(page.images.clone());
+                    // Style sheets load in the background, but the page
+                    // waits for them for a while, so it isn't shown
+                    // unstyled.
+                    let loaded = Rc::new(Latch::default());
+                    let sheets = fernui::spawn(load_stylesheets(
+                        fetcher.clone(),
+                        Arc::clone(&page.document),
+                        Arc::clone(&page.sheets),
+                        Arc::clone(&page.images),
+                        page.encoding,
+                        loaded.clone(),
+                    ));
+                    page.sheets.track(sheets);
+                    loaded.wait(STYLESHEET_DEADLINE).await;
                     LoadOutcome::Page {
                         url,
                         page: Box::new(page),
@@ -221,12 +245,113 @@ impl Navigator {
     }
 }
 
-/// Starts loading each of a page's images, in parallel. Each is fetched,
+/// Loads a page's linked style sheets, all at once, then the sheets they
+/// `@import`, and so on, restyling the page (off the UI thread) after each
+/// round. A sheet that fails to load, or isn't CSS, counts as empty.
+/// `loaded` is set when there are none left to load.
+async fn load_stylesheets(
+    fetcher: Fetcher,
+    document: Arc<Document>,
+    sheets: Arc<PageSheets>,
+    images: Arc<PageImages>,
+    encoding: &'static Encoding,
+    loaded: Rc<Latch>,
+) {
+    loop {
+        let wanted = sheets.take_wanted();
+        if wanted.is_empty() {
+            break;
+        }
+        let fetches: Vec<_> = wanted
+            .iter()
+            .map(|url| fetcher.fetch(Request::new(url.clone()).destination(Destination::Style)))
+            .collect();
+        let quirks = document.quirks_mode == QuirksMode::Quirks;
+        let mut arrived = Vec::new();
+        for (url, fetch) in wanted.into_iter().zip(fetches) {
+            let sheet = match fetch.await {
+                // Outside quirks mode, a sheet must be served as CSS.
+                Ok(response)
+                    if response.is_success()
+                        && (quirks
+                            || response
+                                .content_type
+                                .as_ref()
+                                .is_none_or(|kind| kind.essence == "text/css")) =>
+                {
+                    fetcher
+                        .run_blocking(move || {
+                            let charset = response.content_type.and_then(|kind| kind.charset);
+                            let css = decode_stylesheet(
+                                &response.body,
+                                charset.as_deref(),
+                                Some(encoding),
+                            );
+                            // Its URLs are relative to where it ended up.
+                            Stylesheet::parse_at(&css, Some(&response.url))
+                        })
+                        .await
+                        .unwrap_or_default()
+                }
+                Err(NetError::Cancelled) => return,
+                _ => Stylesheet::default(),
+            };
+            arrived.push((url, Arc::new(sheet)));
+        }
+        sheets.insert(arrived);
+        let (doc, page_sheets) = (Arc::clone(&document), Arc::clone(&sheets));
+        let Ok(found) = fetcher
+            .run_blocking(move || {
+                page_sheets.restyle(&doc);
+                image_urls(&doc, &page_sheets.styles())
+            })
+            .await
+        else {
+            return;
+        };
+        images.add(found);
+        load_images(&fetcher, &images);
+        fernui::reactive::request_redraw();
+    }
+    loaded.set();
+}
+
+/// Set once something has finished, waking whoever waits for it.
+#[derive(Default)]
+struct Latch {
+    done: Cell<bool>,
+    waker: RefCell<Option<Waker>>,
+}
+
+impl Latch {
+    fn set(&self) {
+        self.done.set(true);
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+
+    /// Waits until it's set, or `limit` has passed.
+    async fn wait(&self, limit: Duration) {
+        let mut timeout = pin!(fernui::sleep(limit));
+        std::future::poll_fn(|cx| {
+            if self.done.get() || timeout.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(());
+            }
+            *self.waker.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+    }
+}
+
+/// Starts loading each of a page's images not already loading, in
+/// parallel. Each is fetched,
 /// decoded off the UI thread, and added to `images`; the page redraws (and
 /// lays out again) as each arrives. An image that fails to load is left
 /// out, as if it had no source.
 fn load_images(fetcher: &Fetcher, images: &Arc<PageImages>) {
-    for url in images.urls().to_vec() {
+    for url in images.take_unstarted() {
         let fetcher = fetcher.clone();
         let weak = Arc::downgrade(images);
         let task = fernui::spawn(async move {

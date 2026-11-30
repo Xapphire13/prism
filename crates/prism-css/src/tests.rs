@@ -1715,3 +1715,88 @@ fn parses_filters() {
         assert!(filter(css).is_empty(), "{css}");
     }
 }
+
+#[test]
+fn links_and_imports_cascade_in_document_order() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let url = |path: &str| prism_dom::Url::parse(&format!("https://example.com/{path}")).unwrap();
+    let mut document = Document::parse_html(
+        "<link rel=stylesheet href=css/a.css>\
+         <style>#t { color: green }</style>\
+         <link rel='Stylesheet' href=css/b.css media='(min-width: 600px)'>\
+         <link rel='alternate stylesheet' href=alt.css>\
+         <link rel=stylesheet href=other.txt type=text/plain>\
+         <link rel=icon href=icon.png>\
+         <p id=t>x</p><p id=u>y</p>",
+    );
+    document.url = Some(url("page.html"));
+    let sheet = |css: &str, at: &str| Arc::new(Stylesheet::parse_at(css, Some(&url(at))));
+    let mut loaded: HashMap<prism_dom::Url, Arc<Stylesheet>> = HashMap::new();
+    let collect = |loaded: &HashMap<_, Arc<Stylesheet>>| {
+        AuthorSheets::collect(&document, &|u| loaded.get(u).cloned())
+    };
+
+    // Nothing loaded: both linked sheets are missing.
+    let sheets = collect(&loaded);
+    assert_eq!(sheets.missing(), [url("css/a.css"), url("css/b.css")]);
+    assert_eq!(sheets.len(), 1);
+
+    loaded.insert(
+        url("css/a.css"),
+        sheet(
+            "@charset \"utf-8\"; @import url(base.css) screen; @import 'nope.css' supports(display: nonsense);\
+             #t { color: red; background-image: url(img/a.png) } #u { color: red }",
+            "css/a.css",
+        ),
+    );
+    loaded.insert(url("css/b.css"), sheet("#u { color: blue }", "css/b.css"));
+    let sheets = collect(&loaded);
+    // a.css's import is found once a.css has loaded.
+    assert_eq!(sheets.missing(), [url("css/base.css")]);
+    loaded.insert(
+        url("css/base.css"),
+        // An import cycle is cut.
+        sheet(
+            "@import 'a.css'; @import 'empty.css'; #u { font-weight: bold }",
+            "css/base.css",
+        ),
+    );
+    loaded.insert(
+        url("css/empty.css"),
+        sheet("#t { font-style: italic }", "css/empty.css"),
+    );
+    let sheets = collect(&loaded);
+    assert!(sheets.missing().is_empty());
+    assert_eq!(sheets.len(), 5);
+
+    let style = |sheets: &AuthorSheets, width: f32, id: &str| {
+        let media = Media {
+            width,
+            ..Media::default()
+        };
+        let styles = compute_styles_with(&document, sheets, &media, ElementState::default());
+        styles[document.element_by_id(id).unwrap()].clone()
+    };
+    // The <style> comes after a.css, so wins.
+    let t = style(&sheets, 800.0, "t");
+    assert_eq!(t.color, Color::rgb(0, 128, 0));
+    // URLs resolve against the sheet they're in.
+    assert_eq!(
+        t.background_image[0].url().unwrap().as_str(),
+        "https://example.com/css/img/a.png"
+    );
+    // b.css applies only where its media attribute matches.
+    assert_eq!(style(&sheets, 800.0, "u").color, Color::rgb(0, 0, 255));
+    assert_eq!(style(&sheets, 400.0, "u").color, Color::rgb(255, 0, 0));
+    assert_eq!(style(&sheets, 400.0, "u").font_weight, FontWeight::BOLD);
+    // An import without media applies everywhere.
+    assert_eq!(style(&sheets, 400.0, "t").font_style, FontStyle::Italic);
+
+    // Imports after other rules, and in groups, are ignored.
+    let late = Stylesheet::parse_at(
+        "p {} @import 'x.css'; @media all { @import 'y.css'; }",
+        Some(&url("s.css")),
+    );
+    assert!(late.imports().is_empty());
+}

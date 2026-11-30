@@ -12,6 +12,7 @@ mod calc;
 mod cascade;
 mod color;
 mod custom;
+mod decode;
 mod effects;
 mod media;
 mod properties;
@@ -26,15 +27,17 @@ pub use background::{
     GradientDirection, LinearGradient, Repeat,
 };
 pub use cascade::{
-    Styles, compute_styles, compute_styles_for, compute_styles_with_state, user_agent_stylesheet,
+    AuthorSheets, Styles, compute_styles, compute_styles_for, compute_styles_with,
+    compute_styles_with_state, user_agent_stylesheet,
 };
 pub use color::Color;
 pub use custom::CustomProperties;
+pub use decode::decode_stylesheet;
 pub use effects::{BoxShadow, Corner, CornerRadius, FilterFunction};
 pub use media::{ColorScheme, Media};
 pub use selector::{ElementState, PseudoElement};
 pub use style::ComputedStyle;
-pub use stylesheet::Stylesheet;
+pub use stylesheet::{Import, Stylesheet};
 pub use values::{
     Appearance, BorderSide, BorderStyle, BoxSizing, Clear, Cursor, Display, Edges, Float,
     FontFamily, FontStyle, FontWeight, GenericFontFamily, LengthPercentage, LengthPercentageAuto,

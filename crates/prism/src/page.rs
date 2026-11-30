@@ -1,10 +1,10 @@
 //! Building what a tab shows: a parsed, styled document, from a fetched
 //! response, the shell's own pages, or an explanation of what went wrong.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use prism_css::{Styles, compute_styles};
+use prism_css::{AuthorSheets, ElementState, Media, Styles, Stylesheet, compute_styles_with};
 use prism_dom::{Document, Encoding, NodeId, Refresh, Url, decode_html, parse_refresh};
 use prism_image::Image;
 use prism_net::{ContentType, Response};
@@ -17,8 +17,15 @@ const WELCOME_HTML: &str = include_str!("../pages/welcome.html");
 pub struct Page {
     /// The `<title>`, if it has one.
     pub title: Option<String>,
-    pub document: Document,
-    pub styles: Styles,
+    /// Shared, so styles can be computed off the UI thread as style
+    /// sheets arrive.
+    pub document: Arc<Document>,
+    /// The encoding the document was decoded from, which its style sheets
+    /// fall back to.
+    pub encoding: &'static Encoding,
+    /// The page's style sheets, which load after it's parsed, and the
+    /// styles they give.
+    pub sheets: Arc<PageSheets>,
     /// The images the page uses, which load after it's shown.
     pub images: Arc<PageImages>,
     /// Whether loading failed, or what loaded can't be shown, so the
@@ -42,17 +49,31 @@ impl std::fmt::Debug for Page {
 impl Page {
     /// Parses and styles `html`, fetched from `url` if it was fetched.
     pub fn from_html(html: &str, url: Option<Url>) -> Self {
+        Self::from_decoded(html, url, utf8())
+    }
+
+    /// Like [`from_html`](Self::from_html), for HTML decoded from
+    /// `encoding`.
+    pub fn from_decoded(html: &str, url: Option<Url>, encoding: &'static Encoding) -> Self {
         let mut document = Document::parse_html(html);
         document.url = url;
-        let styles = compute_styles(&document);
+        let sheets = PageSheets::new(&document);
+        let images = PageImages::new(image_urls(&document, &sheets.styles()));
         Self {
             title: title(&document),
-            images: Arc::new(PageImages::new(image_urls(&document, &styles))),
             refresh: document.refresh(),
-            document,
-            styles,
+            images: Arc::new(images),
+            sheets: Arc::new(sheets),
+            document: Arc::new(document),
+            encoding,
             failed: false,
         }
+    }
+
+    /// The page's computed styles, for the default media with nothing
+    /// hovered, from the style sheets loaded so far.
+    pub fn styles(&self) -> Arc<Styles> {
+        self.sheets.styles()
     }
 
     /// An empty page, e.g. for a tab whose first page is still loading.
@@ -93,13 +114,12 @@ impl Page {
             .unwrap_or_else(|| ContentType::sniff(&response.body));
         let charset = content_type.charset.as_deref();
         if content_type.is_html() || content_type.essence == "application/xhtml+xml" {
-            let (html, _) = decode_html(&response.body, charset);
-            Self::from_html(&html, Some(response.url))
+            let (html, encoding) = decode_html(&response.body, charset);
+            Self::from_decoded(&html, Some(response.url), encoding)
         } else if content_type.is_text() {
             let encoding = charset
                 .and_then(|label| Encoding::for_label(label.as_bytes()))
-                .or_else(|| Encoding::for_label(b"utf-8"))
-                .expect("utf-8 is an encoding label");
+                .unwrap_or_else(utf8);
             // `decode` honours a byte order mark over the label.
             let (text, _, _) = encoding.decode(&response.body);
             Self::from_html(&text_document(&text), Some(response.url))
@@ -127,6 +147,10 @@ impl Page {
     }
 }
 
+fn utf8() -> &'static Encoding {
+    Encoding::for_label(b"utf-8").expect("utf-8 is an encoding label")
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -152,17 +176,131 @@ fn error_html(message: &str) -> String {
     )
 }
 
+/// A page's style sheets: its `<style>` elements, and the linked and
+/// imported sheets loaded so far, with the styles they give. The page is
+/// restyled as each round of sheets arrives.
+pub struct PageSheets {
+    state: Mutex<SheetState>,
+}
+
+struct SheetState {
+    /// Linked and imported sheets that have loaded, by URL. One that
+    /// failed to load is empty.
+    loaded: HashMap<Url, Arc<Stylesheet>>,
+    /// Those asked for, loaded or not.
+    requested: HashSet<Url>,
+    author: AuthorSheets,
+    styles: Arc<Styles>,
+    /// Bumped whenever the styles change.
+    revision: u64,
+    /// The task loading sheets, stopped if the page goes away first.
+    task: Option<fernui::TaskHandle>,
+}
+
+impl PageSheets {
+    /// The sheets of `document` before any have loaded, and its styles
+    /// from its `<style>` elements alone.
+    pub fn new(document: &Document) -> Self {
+        let author = AuthorSheets::collect(document, &|_| None);
+        let styles = default_styles(document, &author);
+        Self {
+            state: Mutex::new(SheetState {
+                loaded: HashMap::new(),
+                requested: HashSet::new(),
+                author,
+                styles: Arc::new(styles),
+                revision: 0,
+                task: None,
+            }),
+        }
+    }
+
+    /// The styles for the default media with nothing hovered.
+    pub fn styles(&self) -> Arc<Styles> {
+        self.lock().styles.clone()
+    }
+
+    /// The author sheets, to compute styles for other media and states.
+    pub fn author(&self) -> AuthorSheets {
+        self.lock().author.clone()
+    }
+
+    /// Changes whenever sheets arrive and change the styles.
+    pub fn revision(&self) -> u64 {
+        self.lock().revision
+    }
+
+    /// The linked and imported sheets the page needs that haven't been
+    /// asked for yet, now marked as asked for.
+    pub fn take_wanted(&self) -> Vec<Url> {
+        let mut state = self.lock();
+        let wanted: Vec<Url> = state
+            .author
+            .missing()
+            .iter()
+            .filter(|url| !state.requested.contains(url))
+            .cloned()
+            .collect();
+        state.requested.extend(wanted.iter().cloned());
+        wanted
+    }
+
+    /// Adds sheets that have loaded (empty for one that failed).
+    pub fn insert(&self, sheets: impl IntoIterator<Item = (Url, Arc<Stylesheet>)>) {
+        self.lock().loaded.extend(sheets);
+    }
+
+    /// Collects `document`'s author sheets again with those loaded, and
+    /// recomputes its styles. It's the full cascade, so call it off the UI
+    /// thread.
+    pub fn restyle(&self, document: &Document) {
+        let loaded = self.lock().loaded.clone();
+        let author = AuthorSheets::collect(document, &|url| loaded.get(url).cloned());
+        let styles = default_styles(document, &author);
+        let mut state = self.lock();
+        state.author = author;
+        state.styles = Arc::new(styles);
+        state.revision += 1;
+    }
+
+    /// Keeps `task`, which loads the sheets, to stop it if the page goes
+    /// away.
+    pub fn track(&self, task: fernui::TaskHandle) {
+        self.lock().task = Some(task);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SheetState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Drop for PageSheets {
+    fn drop(&mut self) {
+        if let Some(task) = self.lock().task.take() {
+            task.abort();
+        }
+    }
+}
+
+fn default_styles(document: &Document, author: &AuthorSheets) -> Styles {
+    compute_styles_with(document, author, &Media::default(), ElementState::default())
+}
+
 /// The images a page uses, which load in the background once it's shown.
 /// Layout and painting use those that have loaded, and the page is laid
 /// out again as each arrives.
 pub struct PageImages {
-    /// The images to load, in document order.
-    urls: Vec<Url>,
     state: Mutex<ImageState>,
 }
 
 #[derive(Default)]
 struct ImageState {
+    /// The images to load, in the order they were found.
+    urls: Vec<Url>,
+    /// How many of `urls` have started loading.
+    started: usize,
     loaded: HashMap<Url, Image>,
     /// Bumped whenever an image arrives.
     revision: u64,
@@ -173,14 +311,36 @@ struct ImageState {
 impl PageImages {
     pub fn new(urls: Vec<Url>) -> Self {
         Self {
-            urls,
-            state: Mutex::default(),
+            state: Mutex::new(ImageState {
+                urls,
+                ..ImageState::default()
+            }),
         }
     }
 
     /// The images to load.
-    pub fn urls(&self) -> &[Url] {
-        &self.urls
+    #[cfg(test)]
+    pub fn urls(&self) -> Vec<Url> {
+        self.lock().urls.clone()
+    }
+
+    /// Adds images the page uses, such as those a style sheet that arrived
+    /// late gives elements, if they aren't there already.
+    pub fn add(&self, urls: Vec<Url>) {
+        let mut state = self.lock();
+        for url in urls {
+            if !state.urls.contains(&url) {
+                state.urls.push(url);
+            }
+        }
+    }
+
+    /// The images not yet started loading, now marked as started.
+    pub fn take_unstarted(&self) -> Vec<Url> {
+        let mut state = self.lock();
+        let start = state.started;
+        state.started = state.urls.len();
+        state.urls[start..].to_vec()
     }
 
     /// The decoded image at `url`, if it has loaded.
@@ -233,7 +393,7 @@ impl Drop for PageImages {
 
 /// The images `document` uses: its `<img>` sources and the background
 /// images of elements that are shown, resolved, once each.
-fn image_urls(document: &Document, styles: &Styles) -> Vec<Url> {
+pub fn image_urls(document: &Document, styles: &Styles) -> Vec<Url> {
     let mut urls: Vec<Url> = Vec::new();
     let mut add = |url: Url| {
         if !urls.contains(&url) {

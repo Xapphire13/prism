@@ -169,6 +169,143 @@ static UNSET: SpecifiedValue = SpecifiedValue::CssWide(CssWideKeyword::Unset);
 /// importance.
 const INLINE_SPECIFICITY: u32 = u32::MAX;
 
+/// A document's author style sheets, parsed, in cascade order: its
+/// `<style>` elements and `<link rel=stylesheet>`s in document order, each
+/// after the sheets it `@import`s. Linked and imported sheets are only
+/// included once loaded; [`missing`](Self::missing) lists those that
+/// weren't.
+///
+/// Collect them once per document and its loaded sheets, then compute
+/// styles with [`compute_styles_with`] as often as needed.
+#[derive(Clone, Debug, Default)]
+pub struct AuthorSheets {
+    /// Each sheet, with the media lists that must all match for it to
+    /// apply: a `media` attribute's, and those of the `@import`s it came
+    /// through.
+    sheets: Vec<(Arc<Stylesheet>, MediaLists)>,
+    missing: Vec<Url>,
+}
+
+/// Media query lists that must all match.
+type MediaLists = Arc<[Arc<MediaQueryList>]>;
+
+/// How deeply sheets may import each other.
+const MAX_IMPORT_DEPTH: usize = 16;
+
+impl AuthorSheets {
+    /// The author sheets of `document`, with `linked` giving the linked
+    /// and imported sheets that have loaded, by URL.
+    pub fn collect(document: &Document, linked: &dyn Fn(&Url) -> Option<Arc<Stylesheet>>) -> Self {
+        let mut sheets = Self::default();
+        let base = document.base_url();
+        for id in document.descendants(NodeId::DOCUMENT) {
+            let Some(element) = document.node(id).as_element() else {
+                continue;
+            };
+            let media = media_attribute(element.attr("media"));
+            if is_css_style_element(document, id) {
+                let sheet = Arc::new(Stylesheet::parse_at(
+                    &document.text_content(id),
+                    base.as_ref(),
+                ));
+                sheets.add(sheet, media, linked, &mut Vec::new());
+            } else if let Some(url) = stylesheet_link(document, element) {
+                match linked(&url) {
+                    Some(sheet) => sheets.add(sheet, media, linked, &mut vec![url]),
+                    None => sheets.missing.push(url),
+                }
+            }
+        }
+        sheets
+    }
+
+    /// Adds `sheet`, after the sheets it imports. `chain` is the URLs of
+    /// the sheets it was reached through, to stop import cycles.
+    fn add(
+        &mut self,
+        sheet: Arc<Stylesheet>,
+        media: MediaLists,
+        linked: &dyn Fn(&Url) -> Option<Arc<Stylesheet>>,
+        chain: &mut Vec<Url>,
+    ) {
+        if chain.len() <= MAX_IMPORT_DEPTH {
+            for import in sheet.imports() {
+                if chain.contains(&import.url) {
+                    continue;
+                }
+                match linked(&import.url) {
+                    Some(imported) => {
+                        let media = media.iter().chain(import.media.iter()).cloned().collect();
+                        chain.push(import.url.clone());
+                        self.add(imported, media, linked, chain);
+                        chain.pop();
+                    }
+                    None => {
+                        if !self.missing.contains(&import.url) {
+                            self.missing.push(import.url.clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.sheets.push((sheet, media));
+    }
+
+    /// The linked and imported sheets wanted but not given, in the order
+    /// they were found.
+    pub fn missing(&self) -> &[Url] {
+        &self.missing
+    }
+
+    /// How many sheets there are, imported ones included.
+    pub fn len(&self) -> usize {
+        self.sheets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sheets.is_empty()
+    }
+}
+
+/// The media list in an element's `media` attribute, as the media lists a
+/// sheet must match: none if there's no attribute.
+fn media_attribute(media: Option<&str>) -> MediaLists {
+    match media.map(str::trim).filter(|media| !media.is_empty()) {
+        Some(media) => {
+            let queries = MediaQueryList::parse(&mut cssparser::Parser::new(media));
+            Arc::new([Arc::new(queries)])
+        }
+        None => Arc::new([]),
+    }
+}
+
+/// The URL of the style sheet `element` links to, if it's a `<link>`
+/// whose `rel` includes `stylesheet` (and not `alternate`), whose `type`,
+/// if any, is CSS, and whose `href` resolves.
+fn stylesheet_link(document: &Document, element: &prism_dom::Element) -> Option<Url> {
+    if !element.is_html("link") {
+        return None;
+    }
+    let rel = element.attr("rel")?;
+    let has = |word: &str| {
+        rel.split_ascii_whitespace()
+            .any(|token| token.eq_ignore_ascii_case(word))
+    };
+    if !has("stylesheet") || has("alternate") {
+        return None;
+    }
+    if element.attr("type").is_some_and(|kind| {
+        !kind.trim().is_empty() && !kind.trim().eq_ignore_ascii_case("text/css")
+    }) {
+        return None;
+    }
+    let href = element.attr("href")?.trim();
+    if href.is_empty() {
+        return None;
+    }
+    document.resolve(href)
+}
+
 /// Computes the style of every element in `document`, from the user-agent
 /// style sheet, its `<style>` elements and its `style` attributes, with
 /// nothing hovered or pressed. `<link>`ed style sheets aren't loaded.
@@ -189,15 +326,22 @@ pub fn compute_styles_with_state(document: &Document, state: ElementState) -> St
 /// costs a full cascade each time; [`Styles::hold_for_state`] and
 /// [`Styles::hold_for_media`] say when that can be skipped.
 pub fn compute_styles_for(document: &Document, media: &Media, state: ElementState) -> Styles {
-    let author: Vec<Stylesheet> = document
-        .descendants(NodeId::DOCUMENT)
-        .filter(|&id| is_css_style_element(document, id))
-        .map(|id| Stylesheet::parse(&document.text_content(id)))
-        .collect();
+    let sheets = AuthorSheets::collect(document, &|_| None);
+    compute_styles_with(document, &sheets, media, state)
+}
+
+/// Computes styles for a page shown on `media` from its author `sheets`,
+/// with `state` saying which elements match `:hover` and `:active`.
+pub fn compute_styles_with(
+    document: &Document,
+    sheets: &AuthorSheets,
+    media: &Media,
+    state: ElementState,
+) -> Styles {
     // Each distinct list of media queries, with whether it matches.
     let mut media_queries: Vec<(Arc<MediaQueryList>, bool)> = Vec::new();
-    let mut applies = |rule: &StyleRule| {
-        rule.media.iter().all(|queries| {
+    let mut applies = |lists: &[Arc<MediaQueryList>]| {
+        lists.iter().all(|queries| {
             match media_queries
                 .iter()
                 .find(|(seen, _)| Arc::ptr_eq(seen, queries))
@@ -212,11 +356,23 @@ pub fn compute_styles_for(document: &Document, media: &Media, state: ElementStat
         })
     };
     // Every rule that applies, in cascade order, with its origin.
-    let rules: Vec<(Origin, &StyleRule)> = std::iter::once((Origin::UserAgent, &*USER_AGENT))
-        .chain(author.iter().map(|sheet| (Origin::Author, sheet)))
-        .flat_map(|(origin, sheet)| sheet.rules.iter().map(move |rule| (origin, rule)))
-        .filter(|(_, rule)| applies(rule))
-        .collect();
+    let no_media: &[Arc<MediaQueryList>] = &[];
+    let mut rules: Vec<(Origin, &StyleRule)> = Vec::new();
+    let all_sheets = std::iter::once((Origin::UserAgent, &*USER_AGENT, no_media)).chain(
+        sheets
+            .sheets
+            .iter()
+            .map(|(sheet, media)| (Origin::Author, &**sheet, &**media)),
+    );
+    for (origin, sheet, media) in all_sheets {
+        if applies(media) {
+            for rule in &sheet.rules {
+                if applies(&rule.media) {
+                    rules.push((origin, rule));
+                }
+            }
+        }
+    }
     let index = RuleIndex::new(rules.iter().map(|&(_, rule)| rule));
     let mut candidates = Vec::new();
 

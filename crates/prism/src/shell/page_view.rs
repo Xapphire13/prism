@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fernui::prelude::*;
@@ -17,7 +18,7 @@ use fernui::{
     Appearance, Constraints, CursorIcon, Event, EventCx, Insets, LayoutCx, Modifiers, Node,
     PaintCx, Point, Role, Size, Widget,
 };
-use prism_css::{ColorScheme, Cursor, ElementState, Media, Styles, compute_styles_for};
+use prism_css::{ColorScheme, Cursor, ElementState, Media, Styles, compute_styles_with};
 use prism_dom::{Document, NodeId, Url};
 use prism_layout::{Fragment, LayoutEngine, PageLayout};
 use prism_paint::{DisplayList, to_vello};
@@ -162,15 +163,17 @@ struct Rendered {
     media: Media,
     /// The revision of the page's images it was laid out with.
     images: u64,
-    /// The page restyled for `state`, or `None` to use its own styles.
-    restyled: Option<Styles>,
+    /// The revision of the page's style sheets it was styled with.
+    sheets: u64,
+    /// The page's styles, or the page restyled for `state` and `media`.
+    styles: Arc<Styles>,
     layout: PageLayout,
     list: DisplayList,
 }
 
 impl Rendered {
     fn styles(&self) -> &Styles {
-        self.restyled.as_ref().unwrap_or(&self.page.styles)
+        &self.styles
     }
 
     /// Whether the styles are also those for `state` and `media`, so
@@ -432,10 +435,12 @@ impl Widget for PageCanvasWidget {
             resolution: self.shown_on.resolution,
         };
         let images = page.images.revision();
+        let sheets = page.sheets.revision();
         let stale = self.rendered.as_ref().is_none_or(|r| {
             !Rc::ptr_eq(&r.page, &page)
                 || r.width != width
                 || r.images != images
+                || r.sheets != sheets
                 || !r.holds_for(state, &media)
         });
         if let Some(rendered) = &mut self.rendered
@@ -449,16 +454,23 @@ impl Widget for PageCanvasWidget {
             // here, such as hovering a link with an `a:hover` rule, but it
             // restyles and lays out the whole page, which big pages feel.
             // The page's own styles are for the default media and no state.
-            let unchanged =
-                page.styles
-                    .hold_for_state(&page.document, ElementState::default(), state)
-                    && page.styles.hold_for_media(&media);
-            let restyled = (!unchanged).then(|| compute_styles_for(&page.document, &media, state));
-            let styles = restyled.as_ref().unwrap_or(&page.styles);
+            let own = page.styles();
+            let unchanged = own.hold_for_state(&page.document, ElementState::default(), state)
+                && own.hold_for_media(&media);
+            let styles = if unchanged {
+                own
+            } else {
+                Arc::new(compute_styles_with(
+                    &page.document,
+                    &page.sheets.author(),
+                    &media,
+                    state,
+                ))
+            };
             let layout = self.engine.layout_with_images(
                 &mut cx.font_cx,
                 &page.document,
-                styles,
+                &styles,
                 width,
                 media.height,
                 &*page.images,
@@ -471,7 +483,8 @@ impl Widget for PageCanvasWidget {
                 state,
                 media,
                 images,
-                restyled,
+                sheets,
+                styles,
                 page,
             });
         }
@@ -734,17 +747,30 @@ fn percent_decode(text: &str) -> String {
 
 /// A snapshot of `page` alone, `width` wide and as tall as it lays out in
 /// a window with `appearance` (up to 8192 px), for comparing pages with
-/// other browsers'.
-pub fn page_snapshot(page: Rc<Page>, width: f64, appearance: Appearance) -> fernui::Snapshot {
+/// other browsers'. With a `viewport_height`, the page is laid out in a
+/// viewport that tall, and the snapshot is at least that tall.
+pub fn page_snapshot(
+    page: Rc<Page>,
+    width: f64,
+    viewport_height: Option<f64>,
+    appearance: Appearance,
+) -> fernui::Snapshot {
+    let default_height = f64::from(Media::default().height);
     let media = Media {
         width: width as f32,
+        height: viewport_height.unwrap_or(default_height) as f32,
         color_scheme: match appearance {
             Appearance::Light => ColorScheme::Light,
             Appearance::Dark => ColorScheme::Dark,
         },
         ..Media::default()
     };
-    let styles = compute_styles_for(&page.document, &media, ElementState::default());
+    let styles = compute_styles_with(
+        &page.document,
+        &page.sheets.author(),
+        &media,
+        ElementState::default(),
+    );
     let height = LayoutEngine::new()
         .layout_with_images(
             &mut fernui::parley::FontContext::new(),
@@ -756,10 +782,15 @@ pub fn page_snapshot(page: Rc<Page>, width: f64, appearance: Appearance) -> fern
         )
         .height;
     let mut snapshot = fernui::Snapshot::new(
-        PageCanvas::new(move || page.clone()),
+        // Filling the snapshot gives the page its viewport height, as the
+        // scroll view does in a window.
+        PageCanvas::new(move || page.clone()).fill(),
         width,
         // GPUs take textures up to 8192 px; longer pages are cut off.
-        f64::from(height).ceil().clamp(100.0, 8192.0),
+        f64::from(height)
+            .ceil()
+            .max(viewport_height.unwrap_or(0.0))
+            .clamp(100.0, 8192.0),
         1.0,
     )
     .appearance(appearance);
@@ -805,7 +836,7 @@ mod tests {
                 page.images.insert(url, image);
             }
         }
-        let mut snapshot = page_snapshot(page, WIDTH, appearance);
+        let mut snapshot = page_snapshot(page, WIDTH, None, appearance);
         let png = snapshot.render_png().expect("render failed");
         let dir = repo().join("target/snapshots/pages");
         std::fs::create_dir_all(&dir).unwrap();

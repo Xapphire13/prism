@@ -94,10 +94,13 @@ impl LayoutEngine {
             floats: Default::default(),
             origin: (0.0, 0.0),
         };
-        let laid = block_layout.layout(&root, width, None);
+        // The root's containing block is the initial containing block, the
+        // size of the viewport, so a percentage height on it is definite.
+        let laid = block_layout.layout(&root, width, Some(viewport_height));
         // The root's margins don't collapse with anything outside it.
         let top = laid.margin_top.resolve();
         let mut fragment = laid.fragment;
+        propagate_overflow(document, styles, &mut fragment);
         fragment.translate(laid.margin_left, top);
         let flow_height = top + fragment.border_rect.height + laid.margin_bottom.resolve();
         // Absolutely positioned boxes with no positioned ancestor, and fixed
@@ -146,6 +149,30 @@ fn overflow_bottom(fragment: &BoxFragment) -> f32 {
 
 /// Moves the root's background, or else the body's, to the canvas, as
 /// CSS 2.2 § 14.2 says.
+/// The root's `overflow`, or the body's if the root's is `visible`,
+/// applies to the viewport instead (CSS Overflow 3 § 3.3), so neither box
+/// clips its own content for it.
+fn propagate_overflow(document: &Document, styles: &Styles, root: &mut BoxFragment) {
+    let root_clips = root.clip.take().is_some()
+        || root
+            .node
+            .and_then(|node| styles.get(node))
+            .is_some_and(|style| style.clips_overflow());
+    if root_clips {
+        return;
+    }
+    let Some(body) = document.body() else {
+        return;
+    };
+    for child in &mut root.children {
+        if let Fragment::Box(fragment) = child
+            && fragment.node == Some(body)
+        {
+            fragment.clip = None;
+        }
+    }
+}
+
 fn propagate_background(document: &Document, root: &mut BoxFragment) -> Color {
     if !root.background.is_transparent() {
         return std::mem::replace(&mut root.background, Color::TRANSPARENT);

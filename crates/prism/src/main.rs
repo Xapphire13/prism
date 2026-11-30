@@ -31,6 +31,7 @@ fn main() {
     let mut snapshot = None;
     let mut page_snapshot = None;
     let mut page_width = 1024.0;
+    let mut page_height = None;
     let mut appearance = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -46,6 +47,13 @@ fn main() {
                     .next()
                     .and_then(|w| w.parse().ok())
                     .expect("--width takes a number of px");
+            }
+            "--height" => {
+                page_height = Some(
+                    args.next()
+                        .and_then(|h| h.parse().ok())
+                        .expect("--height takes a number of px"),
+                );
             }
             "--appearance" => {
                 appearance = Some(match args.next().as_deref() {
@@ -83,9 +91,14 @@ fn main() {
         let page = navigator
             .browser
             .with(|browser| browser.selected_tab().page().clone());
-        shell::page_snapshot(page, page_width, appearance.unwrap_or(Appearance::Light))
-            .save_png(&out)
-            .expect("snapshot failed");
+        shell::page_snapshot(
+            page,
+            page_width,
+            page_height,
+            appearance.unwrap_or(Appearance::Light),
+        )
+        .save_png(&out)
+        .expect("snapshot failed");
         return;
     }
 

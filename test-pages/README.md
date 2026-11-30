@@ -31,6 +31,7 @@ cargo run -p prism -- test-pages/kitchen-sink.html
 | `border-radius.html` | Rounded corners: radii in px and %, elliptical and per-corner radii, rings, mixed border widths and colors, gradients, clipped overflow, and images. Compare with another browser. |
 | `box-shadow.html` | `box-shadow`: offsets, blur, spread, `currentcolor`, rounded shadows, inset shadows, lists of shadows, and shadows not drawn under a transparent box. Compare with another browser. |
 | `filters.html` | `filter`: `invert()`, `grayscale()`, `brightness()`, `saturate()` and `opacity()` on images and boxes with text, lists of filters, and a `url()` filter overridden by `invert()`. Compare with another browser. |
+| `stylesheets.html` | `<link rel=stylesheet>` with `@import` (nested, with media and `supports()`), `media` attributes, alternate and print sheets, a Latin-1 sheet with `@charset`, and `url()` relative to its sheet. Sheets are in `stylesheets/`. Every bar should be green. |
 | `refresh.html` | `<noscript>` content shown and its styles applied (Prism runs no scripts), and a `<meta http-equiv=refresh>` that goes to the kitchen sink after three seconds, replacing this page in the history. |
 | `links.html` | Pointer interaction: `:hover`/`:active` on elements and ancestors, relative, absolute, fragment, nested and script links, and text decorations. Judge by hovering and clicking. |
 | `kitchen-sink.html` | A realistic article combining all of the above. |
