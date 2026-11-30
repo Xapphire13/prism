@@ -15,6 +15,10 @@ use crate::effects::{
     Corner, FilterFunction, SpecifiedRadius, SpecifiedShadow, parse_border_radius,
     parse_box_shadow, parse_corner, parse_filter,
 };
+use crate::flex::{
+    Align, AlignProperty, FlexDirection, FlexWrap, flex_direction_keyword, flex_wrap_keyword,
+    parse_align, parse_flex_factor,
+};
 use crate::values::{Appearance, BoxSizing, appearance_keyword, box_sizing_keyword};
 use crate::values::{
     BorderStyle, Cursor, Display, FontFamily, FontStyle, Length, LengthRules, ListStyleType,
@@ -84,6 +88,17 @@ pub(crate) enum LonghandId {
     BorderRadius(Corner),
     BoxShadow,
     Filter,
+    FlexDirection,
+    FlexWrap,
+    JustifyContent,
+    AlignItems,
+    AlignSelf,
+    AlignContent,
+    FlexGrow,
+    FlexShrink,
+    FlexBasis,
+    Order,
+    RowGap,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -91,7 +106,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 73;
+    pub(crate) const COUNT: usize = 84;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -172,6 +187,17 @@ impl LonghandId {
             Self::BorderRadius(Corner::BottomLeft),
             Self::BoxShadow,
             Self::Filter,
+            Self::FlexDirection,
+            Self::FlexWrap,
+            Self::JustifyContent,
+            Self::AlignItems,
+            Self::AlignSelf,
+            Self::AlignContent,
+            Self::FlexGrow,
+            Self::FlexShrink,
+            Self::FlexBasis,
+            Self::Order,
+            Self::RowGap,
         ]
     };
 
@@ -231,6 +257,17 @@ impl LonghandId {
             Self::BorderRadius(corner) => 67 + corner as usize,
             Self::BoxShadow => 71,
             Self::Filter => 72,
+            Self::FlexDirection => 73,
+            Self::FlexWrap => 74,
+            Self::JustifyContent => 75,
+            Self::AlignItems => 76,
+            Self::AlignSelf => 77,
+            Self::AlignContent => 78,
+            Self::FlexGrow => 79,
+            Self::FlexShrink => 80,
+            Self::FlexBasis => 81,
+            Self::Order => 82,
+            Self::RowGap => 83,
         }
     }
 
@@ -312,6 +349,14 @@ pub(crate) enum SpecifiedValue {
     BoxShadow(Arc<[SpecifiedShadow]>),
     /// `filter`: empty for `none`.
     Filter(Arc<[FilterFunction]>),
+    FlexDirection(FlexDirection),
+    FlexWrap(FlexWrap),
+    Align(Align),
+    /// `flex-grow` or `flex-shrink`.
+    FlexFactor(f32),
+    /// `flex-basis`: `None` for `content`.
+    FlexBasis(Option<SpecifiedLength>),
+    Order(i32),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -370,6 +415,20 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         }
         "box-shadow" | "-webkit-box-shadow" | "-moz-box-shadow" => one(L::BoxShadow),
         "filter" | "-webkit-filter" => one(L::Filter),
+        "flex-direction" | "-webkit-flex-direction" => one(L::FlexDirection),
+        "flex-wrap" | "-webkit-flex-wrap" => one(L::FlexWrap),
+        "flex-flow" | "-webkit-flex-flow" => Some(vec![L::FlexDirection, L::FlexWrap]),
+        "justify-content" | "-webkit-justify-content" => one(L::JustifyContent),
+        "align-items" | "-webkit-align-items" => one(L::AlignItems),
+        "align-self" | "-webkit-align-self" => one(L::AlignSelf),
+        "align-content" | "-webkit-align-content" => one(L::AlignContent),
+        "flex-grow" | "-webkit-flex-grow" => one(L::FlexGrow),
+        "flex-shrink" | "-webkit-flex-shrink" => one(L::FlexShrink),
+        "flex-basis" | "-webkit-flex-basis" => one(L::FlexBasis),
+        "flex" | "-webkit-flex" => Some(vec![L::FlexGrow, L::FlexShrink, L::FlexBasis]),
+        "order" | "-webkit-order" => one(L::Order),
+        "row-gap" | "grid-row-gap" => one(L::RowGap),
+        "gap" | "grid-gap" => Some(vec![L::RowGap, L::ColumnGap]),
         "width" => one(L::Width),
         "height" => one(L::Height),
         "font-size" => one(L::FontSize),
@@ -516,6 +575,47 @@ pub(crate) fn parse_property(name: &str, input: &mut Parser) -> Result<Longhands
             .into_iter()
             .zip(parse_border_radius(input)?.map(SpecifiedValue::Radius))
             .collect(),
+        "flex" | "-webkit-flex" => parse_flex(input)?,
+        "flex-flow" | "-webkit-flex-flow" => {
+            let (mut direction, mut wrap) = (None, None);
+            while !input.is_exhausted() {
+                let name = input.expect_ident_cloned().map_err(|_| ())?;
+                let name = name.to_ascii_lowercase();
+                if direction.is_none()
+                    && let Some(value) = flex_direction_keyword(&name)
+                {
+                    direction = Some(value);
+                } else if wrap.is_none()
+                    && let Some(value) = flex_wrap_keyword(&name)
+                {
+                    wrap = Some(value);
+                } else {
+                    return Err(());
+                }
+            }
+            if direction.is_none() && wrap.is_none() {
+                return Err(());
+            }
+            vec![
+                (
+                    L::FlexDirection,
+                    SpecifiedValue::FlexDirection(direction.unwrap_or_default()),
+                ),
+                (
+                    L::FlexWrap,
+                    SpecifiedValue::FlexWrap(wrap.unwrap_or_default()),
+                ),
+            ]
+        }
+        "gap" | "grid-gap" => {
+            let row = parse_longhand(L::RowGap, input)?;
+            let column = if input.is_exhausted() {
+                row.clone()
+            } else {
+                parse_longhand(L::ColumnGap, input)?
+            };
+            vec![(L::RowGap, row), (L::ColumnGap, column)]
+        }
         "overflow" => {
             let x = parse_keyword(input, overflow_keyword)?;
             let y = input
@@ -675,7 +775,20 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
                 SpecifiedValue::ColumnCount(Some(n as u32))
             }
         }
-        L::ColumnGap => {
+        L::FlexDirection => {
+            SpecifiedValue::FlexDirection(parse_keyword(input, flex_direction_keyword)?)
+        }
+        L::FlexWrap => SpecifiedValue::FlexWrap(parse_keyword(input, flex_wrap_keyword)?),
+        L::JustifyContent => {
+            SpecifiedValue::Align(parse_align(input, AlignProperty::JustifyContent)?)
+        }
+        L::AlignItems => SpecifiedValue::Align(parse_align(input, AlignProperty::AlignItems)?),
+        L::AlignSelf => SpecifiedValue::Align(parse_align(input, AlignProperty::AlignSelf)?),
+        L::AlignContent => SpecifiedValue::Align(parse_align(input, AlignProperty::AlignContent)?),
+        L::FlexGrow | L::FlexShrink => SpecifiedValue::FlexFactor(parse_flex_factor(input)?),
+        L::FlexBasis => SpecifiedValue::FlexBasis(parse_flex_basis(input)?),
+        L::Order => SpecifiedValue::Order(input.expect_integer().map_err(|_| ())?),
+        L::ColumnGap | L::RowGap => {
             if input
                 .try_parse(|i| i.expect_ident_matching("normal"))
                 .is_ok()
@@ -1022,4 +1135,66 @@ fn parse_font(input: &mut Parser) -> Result<Longhands, ()> {
 
 fn length(input: &mut Parser, rules: LengthRules) -> Result<SpecifiedValue, ()> {
     parse_length(input, rules).map(SpecifiedValue::Length)
+}
+
+/// `flex-basis`: `content`, or a non-negative length, percentage or
+/// `auto`. `None` for `content`.
+fn parse_flex_basis(input: &mut Parser) -> Result<Option<SpecifiedLength>, ()> {
+    if input
+        .try_parse(|i| i.expect_ident_matching("content"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    parse_length(
+        input,
+        LengthRules {
+            percent: true,
+            auto: true,
+            negative: false,
+        },
+    )
+    .map(Some)
+}
+
+/// The `flex` shorthand: `none`, or a grow factor with an optional shrink
+/// factor, and a basis, either or both, in either order. Left out, the
+/// factors are 1 and the basis 0, so `flex: 1` shares space out evenly.
+fn parse_flex(input: &mut Parser) -> Result<Longhands, ()> {
+    use LonghandId as L;
+    let longhands = |grow: f32, shrink: f32, basis: Option<SpecifiedLength>| {
+        vec![
+            (L::FlexGrow, SpecifiedValue::FlexFactor(grow)),
+            (L::FlexShrink, SpecifiedValue::FlexFactor(shrink)),
+            (L::FlexBasis, SpecifiedValue::FlexBasis(basis)),
+        ]
+    };
+    if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
+        return Ok(longhands(0.0, 0.0, Some(SpecifiedLength::Auto)));
+    }
+    let (mut factors, mut basis) = (None, None);
+    while !input.is_exhausted() {
+        if factors.is_none()
+            && let Ok(grow) = input.try_parse(|i| {
+                parse_flex_factor(i).map_err(|()| i.new_error_for_next_token::<()>())
+            })
+        {
+            let shrink = input
+                .try_parse(|i| {
+                    parse_flex_factor(i).map_err(|()| i.new_error_for_next_token::<()>())
+                })
+                .ok();
+            factors = Some((grow, shrink.unwrap_or(1.0)));
+        } else if basis.is_none() {
+            basis = Some(parse_flex_basis(input)?);
+        } else {
+            return Err(());
+        }
+    }
+    let (grow, shrink) = factors.unwrap_or((1.0, 1.0));
+    let basis = basis.unwrap_or(Some(SpecifiedLength::Percent(0.0)));
+    if factors.is_none() && basis == Some(SpecifiedLength::Percent(0.0)) {
+        return Err(());
+    }
+    Ok(longhands(grow, shrink, basis))
 }

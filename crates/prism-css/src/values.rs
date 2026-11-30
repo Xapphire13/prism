@@ -145,8 +145,8 @@ impl LengthPercentageAuto {
 }
 
 /// How an element generates boxes. Values the engine doesn't support yet map
-/// to the nearest of these: `inline-flex`, `inline-grid` and `inline-table`
-/// to [`Display::InlineBlock`], everything else to [`Display::Block`].
+/// to the nearest of these: `inline-grid` and `inline-table` to
+/// [`Display::InlineBlock`], everything else to [`Display::Block`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Display {
     #[default]
@@ -156,6 +156,11 @@ pub enum Display {
     ListItem,
     /// A block laid out as one unit in a line of inline content.
     InlineBlock,
+    /// A block-level box laying its children out as flex items.
+    Flex,
+    /// A flex container laid out as one unit in a line, as an inline-block
+    /// is.
+    InlineFlex,
     /// No box, for the element or its descendants.
     None,
 }
@@ -893,14 +898,14 @@ pub(crate) fn parse_spacing(input: &mut Parser) -> Result<Length, ()> {
 pub(crate) fn display_keyword(name: &str) -> Option<Display> {
     Some(match name {
         "none" => Display::None,
-        "block" | "flow-root" | "flex" | "grid" | "table" | "table-row-group"
-        | "table-header-group" | "table-footer-group" | "table-row" | "table-cell"
-        | "table-column-group" | "table-column" | "table-caption" | "ruby" | "contents" => {
-            Display::Block
-        }
+        "flex" | "-webkit-flex" => Display::Flex,
+        "inline-flex" | "-webkit-inline-flex" => Display::InlineFlex,
+        "block" | "flow-root" | "grid" | "table" | "table-row-group" | "table-header-group"
+        | "table-footer-group" | "table-row" | "table-cell" | "table-column-group"
+        | "table-column" | "table-caption" | "ruby" | "contents" => Display::Block,
         "list-item" => Display::ListItem,
         "inline" | "ruby-text" => Display::Inline,
-        "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => Display::InlineBlock,
+        "inline-block" | "inline-grid" | "inline-table" => Display::InlineBlock,
         _ => return None,
     })
 }

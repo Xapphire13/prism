@@ -11,6 +11,7 @@ use prism_css::Appearance;
 
 /// The room a drop-down list leaves at its end for its arrow.
 const SELECT_ARROW_SPACE: f32 = 16.0;
+use crate::flex::FlexContainer;
 use crate::floats::Floats;
 use crate::fragment::{BoxFragment, Fragment, MarkerFragment, MarkerKind, Rect, TextBrush};
 use crate::inline::{
@@ -57,7 +58,7 @@ pub(crate) struct Pending<'b, 'a> {
 }
 
 impl Pending<'_, '_> {
-    fn translate(&mut self, dx: f32, dy: f32) {
+    pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
         self.x += dx;
         self.y += dy;
     }
@@ -97,6 +98,9 @@ pub(crate) struct BlockLayout<'a> {
     /// formatting context. Set before laying out each child, from where
     /// it's expected to go.
     pub origin: (f32, f32),
+    /// Set to lay the next box out as a formatting context of its own,
+    /// whatever its style, as flex items are; cleared as it's used.
+    pub independent: bool,
 }
 
 impl BlockLayout<'_> {
@@ -128,7 +132,7 @@ impl BlockLayout<'_> {
     /// The content size of a replaced element or form control, where it
     /// sizes itself: its width, and its height if it gives one. `None` for
     /// other boxes, which are sized by their containing block and content.
-    fn natural_size(
+    pub(crate) fn natural_size(
         &mut self,
         block: &BlockBox,
         cb_width: f32,
@@ -244,7 +248,8 @@ impl BlockLayout<'_> {
         let content_y = border.top + padding.top;
         // A box that starts a block formatting context keeps its children's
         // margins and floats inside it.
-        let contains_margins = establishes_formatting_context(style);
+        let contains_margins =
+            establishes_formatting_context(style) || std::mem::take(&mut self.independent);
         let new_context = contains_margins || block.is_float();
         let outer_floats = new_context.then(|| std::mem::take(&mut self.floats));
         let origin = if new_context { (0.0, 0.0) } else { self.origin };
@@ -353,6 +358,30 @@ impl BlockLayout<'_> {
                 // Sized by `height`, which replaced elements always get.
                 content_height = 0.0;
                 empty = false;
+            }
+            Contents::Blocks(items) if style.is_flex_container() => {
+                let limit = |v: LengthPercentageAuto| {
+                    v.resolve_definite(cb_height)
+                        .map(|v| sizing.content(v, sizing.chrome_y))
+                };
+                let container = FlexContainer {
+                    style,
+                    width: content_width,
+                    height: explicit_height,
+                    min_height: limit(style.min_height),
+                    max_height: limit(style.max_height),
+                };
+                let flex = self.layout_flex(&container, items);
+                content_height = flex.content_height;
+                empty = flex.children.is_empty();
+                for mut child in flex.children {
+                    child.translate(content_x, content_y);
+                    children.push(child);
+                }
+                out_of_flow.extend(flex.out_of_flow.into_iter().map(|mut p| {
+                    p.translate(content_x, content_y);
+                    p
+                }));
             }
             Contents::Blocks(blocks) => {
                 let content_width = flow_width;
@@ -639,6 +668,24 @@ impl BlockLayout<'_> {
         }
     }
 
+    /// Lays out `block` as a formatting context of its own, with a content
+    /// box `width` wide, and `height` tall if given, in a containing block
+    /// `cb_width` wide and maybe `cb_height` tall, with its border box's
+    /// top-left at (0, 0). Its margins are left to the caller.
+    pub(crate) fn layout_independent<'b, 'a>(
+        &mut self,
+        block: &'b BlockBox<'a>,
+        width: f32,
+        cb_width: f32,
+        cb_height: Option<f32>,
+        height: Option<f32>,
+    ) -> LaidOut<'b, 'a> {
+        self.independent = true;
+        let laid = self.layout_sized(block, width, 0.0, cb_width, cb_height, height);
+        self.independent = false;
+        laid
+    }
+
     /// Lays out the absolutely positioned `pending` against the containing
     /// block `cb`, a padding box in the coordinates its static position is
     /// in, as CSS 2.2 §§ 10.3.7 and 10.6.4 say. Returns its fragment, placed,
@@ -776,6 +823,42 @@ impl BlockLayout<'_> {
             Contents::Replaced(_) => {
                 let width = self.natural_size(block, 0.0, None).map_or(0.0, |(w, _)| w);
                 (width, width)
+            }
+            Contents::Blocks(items) if block.style.is_flex_container() => {
+                // A row's items sit side by side, so their widths add up,
+                // unless they can wrap; a column's are as wide as the
+                // widest.
+                let style = &*block.style;
+                let gap = match style.column_gap {
+                    LengthPercentageAuto::Px(px) => px.max(0.0),
+                    _ => 0.0,
+                };
+                let (mut min, mut max, mut count) = (0.0f32, 0.0f32, 0);
+                let row = style.flex_direction.is_row();
+                let wraps = style.flex_wrap != prism_css::FlexWrap::NoWrap;
+                for item in items.iter().filter(|item| !item.is_out_of_flow()) {
+                    let (item_min, item_max) = self.contribution(item);
+                    count += 1;
+                    if row {
+                        min = if wraps {
+                            min.max(item_min)
+                        } else {
+                            min + item_min
+                        };
+                        max += item_max;
+                    } else {
+                        min = min.max(item_min);
+                        max = max.max(item_max);
+                    }
+                }
+                if row && count > 1 {
+                    let gaps = gap * (count - 1) as f32;
+                    max += gaps;
+                    if !wraps {
+                        min += gaps;
+                    }
+                }
+                (min, max)
             }
             Contents::Blocks(blocks) => {
                 let (mut min, mut max) = (0.0f32, 0.0f32);
@@ -996,14 +1079,14 @@ impl BlockLayout<'_> {
 /// A box's `width`, `height` and their limits, as content-box sizes in
 /// px: `box-sizing: border-box` sizes include padding and borders, which
 /// come out here.
-struct Sizing<'s> {
+pub(crate) struct Sizing<'s> {
     style: &'s ComputedStyle,
-    chrome_x: f32,
-    chrome_y: f32,
+    pub chrome_x: f32,
+    pub chrome_y: f32,
 }
 
 impl<'s> Sizing<'s> {
-    fn new(style: &'s ComputedStyle, padding: Edges<f32>, border: Edges<f32>) -> Self {
+    pub(crate) fn new(style: &'s ComputedStyle, padding: Edges<f32>, border: Edges<f32>) -> Self {
         Self {
             style,
             chrome_x: padding.left + padding.right + border.left + border.right,
@@ -1011,7 +1094,7 @@ impl<'s> Sizing<'s> {
         }
     }
 
-    fn content(&self, size: f32, chrome: f32) -> f32 {
+    pub(crate) fn content(&self, size: f32, chrome: f32) -> f32 {
         match self.style.box_sizing {
             BoxSizing::ContentBox => size.max(0.0),
             BoxSizing::BorderBox => (size - chrome).max(0.0),
@@ -1020,13 +1103,13 @@ impl<'s> Sizing<'s> {
 
     /// The content width `width` asks for, or `None` for `auto`, before
     /// the limits.
-    fn width(&self, cb_width: f32) -> Option<f32> {
+    pub(crate) fn width(&self, cb_width: f32) -> Option<f32> {
         let width = self.style.width.resolve(cb_width)?;
         Some(self.content(width, self.chrome_x))
     }
 
     /// `width` within `min-width` and `max-width`.
-    fn clamp_width(&self, width: f32, cb_width: f32) -> f32 {
+    pub(crate) fn clamp_width(&self, width: f32, cb_width: f32) -> f32 {
         let limit =
             |v: LengthPercentageAuto| v.resolve(cb_width).map(|v| self.content(v, self.chrome_x));
         let mut width = width;
@@ -1041,14 +1124,14 @@ impl<'s> Sizing<'s> {
 
     /// The content height `height` asks for, or `None` for `auto` or a
     /// percentage of an indefinite height.
-    fn height(&self, cb_height: Option<f32>) -> Option<f32> {
+    pub(crate) fn height(&self, cb_height: Option<f32>) -> Option<f32> {
         let height = self.style.height.resolve_definite(cb_height)?;
         Some(self.content(height, self.chrome_y))
     }
 
     /// `height` within `min-height` and `max-height`; percentages of an
     /// indefinite height don't limit.
-    fn clamp_height(&self, height: f32, cb_height: Option<f32>) -> f32 {
+    pub(crate) fn clamp_height(&self, height: f32, cb_height: Option<f32>) -> f32 {
         let limit = |v: LengthPercentageAuto| {
             v.resolve_definite(cb_height)
                 .map(|v| self.content(v, self.chrome_y))
@@ -1277,11 +1360,12 @@ fn establishes_formatting_context(style: &ComputedStyle) -> bool {
     style.position.is_out_of_flow()
         || style.clips_overflow()
         || style.display == prism_css::Display::InlineBlock
+        || style.is_flex_container()
         || style.is_multicol()
 }
 
 /// The widths of a box's borders.
-fn border_widths(style: &ComputedStyle) -> Edges<f32> {
+pub(crate) fn border_widths(style: &ComputedStyle) -> Edges<f32> {
     Edges {
         top: style.border.top.width,
         right: style.border.right.width,
@@ -1291,7 +1375,7 @@ fn border_widths(style: &ComputedStyle) -> Edges<f32> {
 }
 
 /// Resolves padding against the containing block's width.
-fn resolve_edges(style: &ComputedStyle, cb_width: f32) -> Edges<f32> {
+pub(crate) fn resolve_edges(style: &ComputedStyle, cb_width: f32) -> Edges<f32> {
     let mut edges = Edges::all(0.0);
     for side in Side::ALL {
         *edges.get_mut(side) = style.padding.get(side).resolve(cb_width).max(0.0);

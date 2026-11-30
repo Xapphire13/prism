@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flexbox</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; font-size: 13px; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 16px; }
+  h2 { font-size: 14px; margin: 14px 0 4px; }
+  .f { display: flex; background: #e3f2fd; border: 1px solid #90caf9; margin: 0 0 6px; }
+  .f > * { background: #1565c0; color: white; padding: 4px 6px; margin: 2px; }
+  .f > :nth-child(2n) { background: #2e7d32; }
+  .f > :nth-child(3n) { background: #6a1b9a; }
+  .w60 { width: 60px; } .w120 { width: 120px; }
+  .tall { height: 50px; }
+  .col { flex-direction: column; }
+  .h120 { height: 120px; }
+</style>
+</head>
+<body>
+<h1>Flexbox</h1>
+<p class="intro"><code>display: flex</code>: direction, wrapping, growing and shrinking, alignment, order and auto margins. Compare with another browser.</p>
+
+<h2>justify-content: flex-start, center, flex-end, space-between, space-around, space-evenly</h2>
+<div class="f"><div class="w60">one</div><div class="w60">two</div><div class="w60">three</div></div>
+<div class="f" style="justify-content: center"><div class="w60">one</div><div class="w60">two</div><div class="w60">three</div></div>
+<div class="f" style="justify-content: flex-end"><div class="w60">one</div><div class="w60">two</div><div class="w60">three</div></div>
+<div class="f" style="justify-content: space-between"><div class="w60">one</div><div class="w60">two</div><div class="w60">three</div></div>
+<div class="f" style="justify-content: space-around"><div class="w60">one</div><div class="w60">two</div><div class="w60">three</div></div>
+<div class="f" style="justify-content: space-evenly; gap: 10px"><div class="w60">one</div><div class="w60">two</div><div class="w60">three</div></div>
+
+<h2>flex: 1, flex: 2, a fixed item, max-width, and shrinking to content</h2>
+<div class="f"><div style="flex: 1">flex 1</div><div style="flex: 2">flex 2</div><div class="w120">120px</div></div>
+<div class="f"><div style="flex: 1; max-width: 80px">max 80px</div><div style="flex: 1">flex 1</div><div style="flex: 1">flex 1</div></div>
+<div class="f" style="width: 300px"><div style="width: 200px">shrinks, but not below its longest word</div><div style="width: 200px; flex-shrink: 0">doesn't shrink</div></div>
+
+<h2>align-items: stretch, flex-start, center, flex-end, baseline</h2>
+<div class="f"><div class="tall">tall</div><div>stretched</div><div style="font-size: 20px">big</div></div>
+<div class="f" style="align-items: flex-start"><div class="tall">tall</div><div>start</div><div style="font-size: 20px">big</div></div>
+<div class="f" style="align-items: center"><div class="tall">tall</div><div>center</div><div style="font-size: 20px">big</div></div>
+<div class="f" style="align-items: flex-end"><div class="tall">tall</div><div>end</div><div style="font-size: 20px">big</div></div>
+<div class="f" style="align-items: baseline"><div class="tall" style="padding-top: 20px">baseline</div><div>baseline</div><div style="font-size: 20px">big</div></div>
+
+<h2>Wrapping, reversed, ordered, auto margins</h2>
+<div class="f" style="flex-wrap: wrap; width: 320px"><div class="w120">a</div><div class="w120">b</div><div class="w120">c</div><div class="w60">d</div><div style="flex: 1">grows</div></div>
+<div class="f" style="flex-direction: row-reverse"><div>first</div><div>second</div><div>third</div></div>
+<div class="f"><div style="order: 3">order 3</div><div style="order: 1">order 1</div><div style="order: 2">order 2</div></div>
+<div class="f"><div>logo</div><div style="margin-left: auto">pushed right</div><div>end</div></div>
+<div class="f h120"><div style="margin: auto">centred by auto margins</div></div>
+
+<h2>Columns</h2>
+<div class="f col"><div>stretched across</div><div style="align-self: center">centred</div><div style="align-self: flex-end">at the end</div></div>
+<div class="f col h120" style="flex-wrap: wrap; width: 300px"><div class="tall">one</div><div class="tall">two</div><div class="tall">three</div></div>
+<div class="f col h120"><div>fixed</div><div style="flex: 1">grows to fill</div><div>fixed</div></div>
+
+<h2>Inline flex and text items</h2>
+<p>Text before <span class="f" style="display: inline-flex; vertical-align: middle"><span>inline</span><span>flex</span></span> and after.</p>
+<div class="f" style="align-items: center">Loose text is an item <b>and so is this</b> <img src="images/badge.svg" alt="" style="padding: 0; background: none"></div>
+</body>
+</html>

@@ -8,6 +8,7 @@
 
 mod block;
 mod box_tree;
+mod flex;
 mod floats;
 mod fragment;
 mod hit_test;
@@ -93,6 +94,7 @@ impl LayoutEngine {
             images,
             floats: Default::default(),
             origin: (0.0, 0.0),
+            independent: false,
         };
         // The root's containing block is the initial containing block, the
         // size of the viewport, so a percentage height on it is definite.

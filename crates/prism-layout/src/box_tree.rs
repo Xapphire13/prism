@@ -222,7 +222,7 @@ impl<'a> Builder<'a> {
                             );
                             children.push(Child::Inline(InlineItem::Float(Box::new(block))));
                         }
-                        Display::Block => {
+                        Display::Block | Display::Flex => {
                             children.push(Child::Block(Box::new(self.block(
                                 child,
                                 Cow::Borrowed(child_style),
@@ -240,7 +240,7 @@ impl<'a> Builder<'a> {
                                 decorations,
                             ))));
                         }
-                        Display::InlineBlock => {
+                        Display::InlineBlock | Display::InlineFlex => {
                             children.push(Child::Inline(InlineItem::Atomic(Box::new(self.block(
                                 child,
                                 Cow::Borrowed(child_style),
@@ -292,20 +292,23 @@ impl<'a> Builder<'a> {
             }
             Child::Block(_) => false,
         });
-        let contents =
-            if children.iter().all(|c| matches!(c, Child::Inline(_))) && !only_out_of_flow {
-                Contents::Inline(
-                    children
-                        .into_iter()
-                        .filter_map(|c| match c {
-                            Child::Inline(item) => Some(item),
-                            Child::Block(_) => None,
-                        })
-                        .collect(),
-                )
-            } else {
-                self.wrap_inline_runs(children, &style, decorations)
-            };
+        // A flex container's children are each a flex item, and runs of
+        // text between them anonymous ones.
+        let contents = if style.is_flex_container() {
+            self.wrap_inline_runs(children, &style, decorations)
+        } else if children.iter().all(|c| matches!(c, Child::Inline(_))) && !only_out_of_flow {
+            Contents::Inline(
+                children
+                    .into_iter()
+                    .filter_map(|c| match c {
+                        Child::Inline(item) => Some(item),
+                        Child::Block(_) => None,
+                    })
+                    .collect(),
+            )
+        } else {
+            self.wrap_inline_runs(children, &style, decorations)
+        };
         BlockBox {
             node: Some(node),
             control: element
@@ -408,7 +411,7 @@ impl<'a> Builder<'a> {
                                 TextDecorations::NONE,
                             ))));
                         }
-                        Display::InlineBlock => {
+                        Display::InlineBlock | Display::InlineFlex => {
                             children.push(InlineItem::Atomic(Box::new(self.block(
                                 child,
                                 Cow::Borrowed(child_style),
@@ -480,8 +483,10 @@ impl<'a> Builder<'a> {
         } else {
             match style.display {
                 Display::None => return None,
-                Display::Block | Display::ListItem => Child::Block(block(outer.with(style))),
-                Display::InlineBlock => {
+                Display::Block | Display::ListItem | Display::Flex => {
+                    Child::Block(block(outer.with(style)))
+                }
+                Display::InlineBlock | Display::InlineFlex => {
                     Child::Inline(InlineItem::Atomic(block(TextDecorations::NONE)))
                 }
                 Display::Inline => Child::Inline(InlineItem::Span {
@@ -508,10 +513,12 @@ impl<'a> Builder<'a> {
     fn has_block_descendant(&self, node: NodeId) -> bool {
         self.document.descendants(node).skip(1).any(|id| {
             self.document.node(id).as_element().is_some()
-                && self
-                    .styles
-                    .get(id)
-                    .is_some_and(|s| matches!(s.display, Display::Block | Display::ListItem))
+                && self.styles.get(id).is_some_and(|s| {
+                    matches!(
+                        s.display,
+                        Display::Block | Display::ListItem | Display::Flex
+                    )
+                })
                 && !self.hidden_by_ancestor(id, node)
         })
     }
@@ -526,8 +533,10 @@ impl<'a> Builder<'a> {
                 return false;
             }
             if self.styles.get(ancestor).is_some_and(|s| {
-                matches!(s.display, Display::None | Display::InlineBlock)
-                    || s.position.is_out_of_flow()
+                matches!(
+                    s.display,
+                    Display::None | Display::InlineBlock | Display::InlineFlex
+                ) || s.position.is_out_of_flow()
                     || s.float != Float::None
             }) {
                 return true;

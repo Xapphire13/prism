@@ -1338,3 +1338,316 @@ fn rounded_corners_resolve_scale_and_clip() {
     assert_eq!(hit(55.0, 25.0), Some(laid.node("inside")));
     assert_ne!(hit(1.0, 1.0), Some(laid.node("r")));
 }
+
+/// The border boxes of `ids`, as (x, y, width, height).
+fn rects(laid: &Laid, ids: &[&str]) -> Vec<(f32, f32, f32, f32)> {
+    ids.iter()
+        .map(|id| {
+            let r = laid.get(id).border_rect;
+            (r.x, r.y, r.width, r.height)
+        })
+        .collect()
+}
+
+fn flex_page(container: &str, items: &str) -> Laid {
+    Laid::new(
+        &page(
+            ".f { display: flex } .f > div { height: 20px }",
+            &format!("<div class=f id=f style='{container}'>{items}</div>"),
+        ),
+        400.0,
+    )
+}
+
+#[test]
+fn flex_rows_place_items_side_by_side_and_justify_them() {
+    let items = "<div id=a style='width: 50px'></div><div id=b style='width: 100px'></div><div id=c style='width: 50px'></div>";
+    let laid = flex_page("", items);
+    assert_eq!(
+        rects(&laid, &["a", "b", "c"]),
+        [
+            (0.0, 0.0, 50.0, 20.0),
+            (50.0, 0.0, 100.0, 20.0),
+            (150.0, 0.0, 50.0, 20.0)
+        ]
+    );
+    assert_eq!(laid.get("f").border_rect.height, 20.0);
+    let x = |container: &str| -> Vec<f32> {
+        rects(&flex_page(container, items), &["a", "b", "c"])
+            .iter()
+            .map(|r| r.0)
+            .collect()
+    };
+    // 200px free.
+    assert_eq!(x("justify-content: flex-end"), [200.0, 250.0, 350.0]);
+    assert_eq!(x("justify-content: center"), [100.0, 150.0, 250.0]);
+    assert_eq!(x("justify-content: space-between"), [0.0, 150.0, 350.0]);
+    let around = x("justify-content: space-around");
+    for (got, want) in around.iter().zip([100.0 / 3.0, 150.0, 950.0 / 3.0]) {
+        assert!(approx(*got, want), "{around:?}");
+    }
+    assert_eq!(x("justify-content: space-evenly"), [50.0, 150.0, 300.0]);
+    assert_eq!(x("column-gap: 10px"), [0.0, 60.0, 170.0]);
+    assert_eq!(
+        x("gap: 5px 10px; justify-content: flex-end"),
+        [180.0, 240.0, 350.0]
+    );
+    // Reversed rows go from the right; `start` is still the left.
+    assert_eq!(x("flex-direction: row-reverse"), [350.0, 250.0, 200.0]);
+    assert_eq!(
+        x("flex-direction: row-reverse; justify-content: flex-end"),
+        [150.0, 50.0, 0.0]
+    );
+    assert_eq!(
+        x("flex-direction: row-reverse; justify-content: start"),
+        [150.0, 50.0, 0.0]
+    );
+    // Auto margins take the free space first.
+    let laid = flex_page(
+        "justify-content: center",
+        "<div id=a style='width: 50px'></div><div id=b style='width: 50px; margin-left: auto'></div>",
+    );
+    assert_eq!(laid.get("b").border_rect.x, 350.0);
+}
+
+#[test]
+fn flex_items_grow_and_shrink() {
+    let x_w = |container: &str, items: &str, ids: &[&str]| -> Vec<(f32, f32)> {
+        rects(&flex_page(container, items), ids)
+            .iter()
+            .map(|r| (r.0, r.2))
+            .collect()
+    };
+    // flex: 1 shares the space evenly, whatever the content.
+    assert_eq!(
+        x_w(
+            "",
+            "<div id=a style='flex: 1'>some words</div><div id=b style='flex: 1'></div>",
+            &["a", "b"]
+        ),
+        [(0.0, 200.0), (200.0, 200.0)]
+    );
+    // Growth goes by grow factor, on top of the base size.
+    assert_eq!(
+        x_w(
+            "",
+            "<div id=a style='flex: 1 0 100px'></div><div id=b style='flex: 2 0 150px'></div>",
+            &["a", "b"]
+        ),
+        [(0.0, 150.0), (150.0, 250.0)]
+    );
+    // A max-width freezes an item, and the rest takes the space.
+    assert_eq!(
+        x_w(
+            "",
+            "<div id=a style='flex: 1; max-width: 50px'></div><div id=b style='flex: 1'></div>",
+            &["a", "b"]
+        ),
+        [(0.0, 50.0), (50.0, 350.0)]
+    );
+    // Shrinking goes by shrink factor times base size: 200px too much.
+    assert_eq!(
+        x_w(
+            "",
+            "<div id=a style='width: 300px'></div><div id=b style='width: 300px; flex-shrink: 3'></div>",
+            &["a", "b"]
+        ),
+        [(0.0, 250.0), (250.0, 150.0)]
+    );
+    // Nothing shrinks below its min-width, and flex-shrink: 0 holds.
+    assert_eq!(
+        x_w(
+            "",
+            "<div id=a style='width: 300px; min-width: 280px'></div><div id=b style='width: 300px; flex-shrink: 0'></div>",
+            &["a", "b"]
+        ),
+        [(0.0, 280.0), (280.0, 300.0)]
+    );
+    // Factors adding up to less than 1 take only that share of the space.
+    assert_eq!(
+        x_w("", "<div id=a style='flex: 0.5 0 0'></div>", &["a"]),
+        [(0.0, 200.0)]
+    );
+    // An item's automatic minimum is its content's min-content width.
+    let laid = flex_page(
+        "width: 100px",
+        "<div id=a style='width: 100px'><div style='width: 80px; height: 1px'></div></div><div id=b style='width: 100px'></div>",
+    );
+    assert_eq!(laid.get("a").border_rect.width, 80.0);
+    assert_eq!(laid.get("b").border_rect.width, 20.0);
+    // Unless it clips.
+    let laid = flex_page(
+        "width: 100px",
+        "<div id=a style='width: 100px; overflow: hidden'><div style='width: 80px; height: 1px'></div></div><div id=b style='width: 100px'></div>",
+    );
+    assert_eq!(laid.get("a").border_rect.width, 50.0);
+}
+
+#[test]
+fn flex_items_align_across_the_line() {
+    let items = "<div id=a style='width: 10px; height: auto'></div>\
+                 <div id=b style='width: 10px; height: 40px'></div>\
+                 <div id=c style='width: 10px; height: 10px; align-self: center'></div>\
+                 <div id=d style='width: 10px; height: 10px; align-self: flex-end'></div>\
+                 <div id=e style='width: 10px; height: auto; margin: auto 0'></div>";
+    let laid = flex_page("", items);
+    let y_h: Vec<(f32, f32)> = rects(&laid, &["a", "b", "c", "d", "e"])
+        .iter()
+        .map(|r| (r.1, r.3))
+        .collect();
+    // a stretches to the line; c centres; d goes to the end; e has auto
+    // margins, so doesn't stretch.
+    assert_eq!(
+        y_h,
+        [
+            (0.0, 40.0),
+            (0.0, 40.0),
+            (15.0, 10.0),
+            (30.0, 10.0),
+            (20.0, 0.0)
+        ]
+    );
+    // A definite height is the line's, for a single line.
+    let laid = flex_page(
+        "height: 100px; align-items: center",
+        "<div id=a style='width: 10px'></div>",
+    );
+    assert_eq!(laid.get("a").border_rect.y, 40.0);
+    // Baselines line up.
+    let laid = Laid::new(
+        &page(
+            ".f { display: flex; align-items: baseline; font-size: 10px; line-height: 10px }",
+            "<div class=f><div id=a style='padding-top: 30px'>a</div><div id=b>b</div></div>",
+        ),
+        400.0,
+    );
+    let baseline = |id| laid.get(id).first_baseline().unwrap();
+    assert!(
+        approx(baseline("a"), baseline("b")),
+        "{} {}",
+        baseline("a"),
+        baseline("b")
+    );
+    assert_eq!(laid.get("b").border_rect.y, 30.0);
+}
+
+#[test]
+fn flex_columns_stack_items_down() {
+    let laid = flex_page(
+        "flex-direction: column",
+        "<div id=a></div><div id=b style='width: 50px; height: 30px'></div><div id=c style='align-self: center; width: 40px'></div>",
+    );
+    assert_eq!(
+        rects(&laid, &["a", "b", "c"]),
+        [
+            (0.0, 0.0, 400.0, 20.0),
+            (0.0, 20.0, 50.0, 30.0),
+            (180.0, 50.0, 40.0, 20.0)
+        ]
+    );
+    assert_eq!(laid.get("f").border_rect.height, 70.0);
+    // With a height, items grow into it, and reversed ones start at the
+    // bottom.
+    let laid = flex_page(
+        "flex-direction: column-reverse; height: 200px",
+        "<div id=a style='flex: 1'></div><div id=b></div>",
+    );
+    assert_eq!(
+        rects(&laid, &["a", "b"]),
+        [(0.0, 20.0, 400.0, 180.0), (0.0, 0.0, 400.0, 20.0)]
+    );
+    // Without a width, a centred item shrinks to fit its content.
+    let laid = Laid::new(
+        &page(
+            ".f { display: flex; flex-direction: column; align-items: center }",
+            "<div class=f><div id=a><div style='width: 30px; height: 5px'></div></div></div>",
+        ),
+        400.0,
+    );
+    assert_eq!(rects(&laid, &["a"]), [(185.0, 0.0, 30.0, 5.0)]);
+}
+
+#[test]
+fn flex_items_wrap_onto_lines() {
+    let items = "<div id=a style='width: 150px'></div><div id=b style='width: 150px; height: 40px'></div><div id=c style='width: 150px'></div>";
+    let laid = flex_page("flex-wrap: wrap", items);
+    assert_eq!(
+        rects(&laid, &["a", "b", "c"]),
+        [
+            (0.0, 0.0, 150.0, 20.0),
+            (150.0, 0.0, 150.0, 40.0),
+            (0.0, 40.0, 150.0, 20.0)
+        ]
+    );
+    assert_eq!(laid.get("f").border_rect.height, 60.0);
+    // Lines stretch into a taller container, and stack from the bottom
+    // with wrap-reverse.
+    // 30px left over: each line gets 15px more.
+    let laid = flex_page("flex-wrap: wrap; height: 100px; row-gap: 10px", items);
+    assert_eq!(laid.get("c").border_rect.y, 65.0);
+    let laid = flex_page(
+        "flex-wrap: wrap-reverse; height: 100px; align-content: flex-start",
+        items,
+    );
+    assert_eq!(laid.get("a").border_rect.y, 80.0);
+    assert_eq!(laid.get("b").border_rect.y, 60.0);
+    assert_eq!(laid.get("c").border_rect.y, 40.0);
+    // An item that grows fills what's left of its own line.
+    let laid = flex_page(
+        "flex-wrap: wrap",
+        "<div id=a style='width: 300px'></div><div id=b style='width: 150px; flex: 1 0 150px'></div>",
+    );
+    assert_eq!(rects(&laid, &["b"]), [(0.0, 20.0, 400.0, 20.0)]);
+}
+
+#[test]
+fn flex_items_follow_order_and_text_runs_become_items() {
+    let laid = flex_page(
+        "",
+        "<div id=a style='width: 10px; order: 2'></div><div id=b style='width: 10px'></div><div id=c style='width: 10px; order: -1'></div>",
+    );
+    let x: Vec<f32> = rects(&laid, &["a", "b", "c"]).iter().map(|r| r.0).collect();
+    assert_eq!(x, [20.0, 10.0, 0.0]);
+    // Text and inline elements are items of their own, and margins don't
+    // collapse.
+    let laid = Laid::new(
+        &page(
+            ".f { display: flex; align-items: flex-start }",
+            "<div class=f id=f>Hello <span id=s style='margin: 10px 0'>there</span> \
+             <p id=p style='margin: 10px'>x</p></div>",
+        ),
+        400.0,
+    );
+    let f = laid.get("f");
+    let boxes: Vec<_> = f
+        .children
+        .iter()
+        .filter_map(|child| match child {
+            Fragment::Box(b) => Some(b.border_rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 3, "an anonymous item, the span and the p");
+    assert!(
+        boxes[0].x == 0.0 && boxes[1].x >= boxes[0].right(),
+        "{boxes:?}"
+    );
+    assert_eq!(laid.get("s").border_rect.y, 10.0);
+    assert_eq!(laid.get("p").border_rect.y, 10.0);
+    assert!(approx(
+        f.border_rect.height,
+        laid.get("p").border_rect.bottom() + 10.0
+    ));
+}
+
+#[test]
+fn inline_flex_containers_shrink_to_fit() {
+    let laid = Laid::new(
+        &page(
+            ".f { display: inline-flex; gap: 6px } .f > div { width: 20px; height: 10px }",
+            "<div>before <span class=f id=f><div></div><div></div></span> after</div>",
+        ),
+        400.0,
+    );
+    assert_eq!(laid.get("f").border_rect.width, 46.0);
+}

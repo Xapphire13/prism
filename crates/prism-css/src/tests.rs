@@ -294,7 +294,8 @@ fn parses_font_families() {
 #[test]
 fn display_maps_unsupported_values() {
     for (value, expected) in [
-        ("flex", Display::Block),
+        ("flex", Display::Flex),
+        ("grid", Display::Block),
         ("inline-grid", Display::InlineBlock),
         ("list-item", Display::ListItem),
         ("table-cell", Display::Block),
@@ -1209,7 +1210,7 @@ fn anonymous_styles_inherit_only_inherited_properties() {
 fn parses_inline_block_and_its_relatives() {
     for (value, display) in [
         ("inline-block", Display::InlineBlock),
-        ("inline-flex", Display::InlineBlock),
+        ("inline-flex", Display::InlineFlex),
         ("inline-table", Display::InlineBlock),
         ("inline", Display::Inline),
     ] {
@@ -1799,4 +1800,95 @@ fn links_and_imports_cascade_in_document_order() {
         Some(&url("s.css")),
     );
     assert!(late.imports().is_empty());
+}
+
+#[test]
+fn parses_flex_properties() {
+    let style = style_with(
+        "#t { display: -webkit-flex; flex-flow: column wrap-reverse; justify-content: safe space-between;
+              align-items: first baseline; align-content: center; gap: 1em 4px }",
+        "<div id=t style='font-size: 10px'></div>",
+    );
+    assert_eq!(style.display, Display::Flex);
+    assert!(style.is_flex_container());
+    assert_eq!(style.flex_direction, FlexDirection::Column);
+    assert_eq!(style.flex_wrap, FlexWrap::WrapReverse);
+    assert_eq!(style.justify_content, Align::SpaceBetween);
+    assert_eq!(style.align_items, Align::Baseline);
+    assert_eq!(style.align_content, Align::Center);
+    assert_eq!(style.row_gap, px(10.0));
+    assert_eq!(style.column_gap, px(4.0));
+    assert_eq!(style.align_self, Align::Auto);
+
+    let flex = |css: &str| {
+        let style = style_with(&format!("#t {{ {css} }}"), "<div id=t></div>");
+        (style.flex_grow, style.flex_shrink, style.flex_basis)
+    };
+    let size = |v| FlexBasis::Size(v);
+    assert_eq!(flex(""), (0.0, 1.0, size(LengthPercentageAuto::Auto)));
+    assert_eq!(
+        flex("flex: 1"),
+        (1.0, 1.0, size(LengthPercentageAuto::Percent(0.0)))
+    );
+    assert_eq!(
+        flex("flex: none"),
+        (0.0, 0.0, size(LengthPercentageAuto::Auto))
+    );
+    assert_eq!(
+        flex("flex: auto"),
+        (1.0, 1.0, size(LengthPercentageAuto::Auto))
+    );
+    assert_eq!(flex("flex: 2 3 10px"), (2.0, 3.0, size(px(10.0))));
+    assert_eq!(
+        flex("flex: 30% 2"),
+        (2.0, 1.0, size(LengthPercentageAuto::Percent(0.3)))
+    );
+    assert_eq!(flex("-webkit-flex: 1 0 0"), (1.0, 0.0, size(px(0.0))));
+    assert_eq!(flex("flex: content"), (1.0, 1.0, FlexBasis::Content));
+    assert_eq!(
+        flex("flex-grow: 2; flex-shrink: 0; -webkit-flex-basis: 5px"),
+        (2.0, 0.0, size(px(5.0)))
+    );
+    for invalid in [
+        "flex: -1",
+        "flex: 1 2 3 4",
+        "flex-basis: -2px",
+        "flex: 1 1 auto auto",
+    ] {
+        assert_eq!(
+            flex(invalid),
+            (0.0, 1.0, size(LengthPercentageAuto::Auto)),
+            "{invalid}"
+        );
+    }
+    let style = style_with(
+        "#t { align-self: self-end; order: -2; justify-content: left }",
+        "<div id=t></div>",
+    );
+    assert_eq!((style.align_self, style.order), (Align::SelfEnd, -2));
+    assert_eq!(style.justify_content, Align::Left);
+    // Keywords a property doesn't take are invalid.
+    let style = style_with(
+        "#t { align-items: space-between; justify-content: baseline; align-self: left }",
+        "<div id=t></div>",
+    );
+    assert_eq!(
+        (style.align_items, style.justify_content, style.align_self),
+        (Align::Normal, Align::Normal, Align::Auto)
+    );
+}
+
+#[test]
+fn flex_items_are_blockified() {
+    let document = Document::parse_html(
+        "<div id=f style='display: inline-flex'><span id=s>a</span><b id=b style='display: inline-flex; float: left'>b</b></div>\
+         <p><span id=plain>c</span></p>",
+    );
+    let styles = compute_styles(&document);
+    let get = |id| &styles[document.element_by_id(id).unwrap()];
+    assert_eq!(get("f").display, Display::InlineFlex);
+    assert_eq!(get("s").display, Display::Block);
+    assert_eq!(get("b").display, Display::Flex);
+    assert_eq!(get("b").float, Float::None);
+    assert_eq!(get("plain").display, Display::Inline);
 }

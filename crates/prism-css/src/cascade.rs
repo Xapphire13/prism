@@ -12,6 +12,7 @@ use crate::custom::{
     CustomDeclaration, CustomProperties, UnparsedValue, compute_custom_properties, substitute,
 };
 use crate::effects::CornerRadius;
+use crate::flex::FlexBasis;
 use crate::media::{Media, MediaQueryList};
 use crate::properties::{CssWideKeyword, LonghandId, SpecifiedValue, parse_property};
 use crate::rule_index::RuleIndex;
@@ -709,10 +710,17 @@ fn compute(
     if style.position.is_out_of_flow() {
         style.float = crate::values::Float::None;
     }
-    if (style.position.is_out_of_flow() || style.float != crate::values::Float::None)
-        && matches!(style.display, Display::Inline | Display::InlineBlock)
-    {
-        style.display = Display::Block;
+    // Absolutely positioned boxes, floats and flex items are blocks.
+    let flex_item = parent.is_flex_container() && !is_root;
+    if flex_item {
+        style.float = crate::values::Float::None;
+    }
+    if style.position.is_out_of_flow() || style.float != crate::values::Float::None || flex_item {
+        style.display = match style.display {
+            Display::Inline | Display::InlineBlock => Display::Block,
+            Display::InlineFlex => Display::Flex,
+            other => other,
+        };
     }
     // A border with no style takes no space.
     for side in crate::Side::ALL {
@@ -899,6 +907,24 @@ impl Context<'_> {
             }
             (L::ColumnCount, SpecifiedValue::ColumnCount(count)) => style.column_count = *count,
             (L::Filter, SpecifiedValue::Filter(filter)) => style.filter = filter.clone(),
+            (L::FlexDirection, SpecifiedValue::FlexDirection(v)) => style.flex_direction = *v,
+            (L::FlexWrap, SpecifiedValue::FlexWrap(v)) => style.flex_wrap = *v,
+            (L::JustifyContent, SpecifiedValue::Align(v)) => style.justify_content = *v,
+            (L::AlignItems, SpecifiedValue::Align(v)) => style.align_items = *v,
+            (L::AlignSelf, SpecifiedValue::Align(v)) => style.align_self = *v,
+            (L::AlignContent, SpecifiedValue::Align(v)) => style.align_content = *v,
+            (L::FlexGrow, SpecifiedValue::FlexFactor(v)) => style.flex_grow = *v,
+            (L::FlexShrink, SpecifiedValue::FlexFactor(v)) => style.flex_shrink = *v,
+            (L::FlexBasis, SpecifiedValue::FlexBasis(basis)) => {
+                style.flex_basis = match basis {
+                    None => FlexBasis::Content,
+                    Some(length) => FlexBasis::Size(self.length_percentage_auto(style, *length)),
+                };
+            }
+            (L::Order, SpecifiedValue::Order(v)) => style.order = *v,
+            (L::RowGap, SpecifiedValue::Length(length)) => {
+                style.row_gap = self.length_percentage_auto(style, *length);
+            }
             (L::BoxShadow, SpecifiedValue::BoxShadow(shadows)) => {
                 style.box_shadow = shadows
                     .iter()
@@ -1033,5 +1059,16 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         }
         L::BoxShadow => style.box_shadow = source.box_shadow.clone(),
         L::Filter => style.filter = source.filter.clone(),
+        L::FlexDirection => style.flex_direction = source.flex_direction,
+        L::FlexWrap => style.flex_wrap = source.flex_wrap,
+        L::JustifyContent => style.justify_content = source.justify_content,
+        L::AlignItems => style.align_items = source.align_items,
+        L::AlignSelf => style.align_self = source.align_self,
+        L::AlignContent => style.align_content = source.align_content,
+        L::FlexGrow => style.flex_grow = source.flex_grow,
+        L::FlexShrink => style.flex_shrink = source.flex_shrink,
+        L::FlexBasis => style.flex_basis = source.flex_basis,
+        L::Order => style.order = source.order,
+        L::RowGap => style.row_gap = source.row_gap,
     }
 }

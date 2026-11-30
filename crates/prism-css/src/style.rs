@@ -6,6 +6,7 @@ use crate::Color;
 use crate::background::{BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize};
 use crate::custom::CustomProperties;
 use crate::effects::{BoxShadow, CornerRadius, FilterFunction};
+use crate::flex::{Align, FlexBasis, FlexDirection, FlexWrap};
 use crate::values::{Appearance, BoxSizing, Clear, Float};
 use crate::values::{
     BorderSide, Cursor, Display, Edges, FontFamily, FontStyle, FontWeight, GenericFontFamily,
@@ -104,6 +105,20 @@ pub struct ComputedStyle {
     /// The filter functions applied to the element and its content, in
     /// order; empty for `none`.
     pub filter: Arc<[FilterFunction]>,
+    pub flex_direction: FlexDirection,
+    pub flex_wrap: FlexWrap,
+    pub justify_content: Align,
+    pub align_items: Align,
+    /// `Auto` for the parent's `align-items`.
+    pub align_self: Align,
+    pub align_content: Align,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub flex_basis: FlexBasis,
+    /// Where a flex item goes among its siblings, lowest first.
+    pub order: i32,
+    /// `row-gap`: `Auto` for `normal`, which is 0 in flex layout.
+    pub row_gap: LengthPercentageAuto,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -166,6 +181,17 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     }; 4],
     box_shadow: Arc::new([]),
     filter: Arc::new([]),
+    flex_direction: FlexDirection::Row,
+    flex_wrap: FlexWrap::NoWrap,
+    justify_content: Align::Normal,
+    align_items: Align::Normal,
+    align_self: Align::Auto,
+    align_content: Align::Normal,
+    flex_grow: 0.0,
+    flex_shrink: 1.0,
+    flex_basis: FlexBasis::Size(LengthPercentageAuto::Auto),
+    order: 0,
+    row_gap: LengthPercentageAuto::Auto,
     custom_properties: CustomProperties::empty(),
 });
 
@@ -189,6 +215,11 @@ impl ComputedStyle {
         }
         style.custom_properties = parent.custom_properties.clone();
         style
+    }
+
+    /// Whether the box lays its children out as flex items.
+    pub fn is_flex_container(&self) -> bool {
+        matches!(self.display, Display::Flex | Display::InlineFlex)
     }
 
     /// Whether the box lays its content out in columns.
