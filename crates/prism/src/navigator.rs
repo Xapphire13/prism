@@ -5,7 +5,9 @@
 //! directly, so every change's loads start and its cancelled loads stop.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fernui::TaskHandle;
 use fernui::prelude::*;
@@ -114,10 +116,10 @@ impl Navigator {
     /// Fetches `request` and builds its page, then shows it.
     fn start(self, request: LoadRequest) {
         let LoadRequest {
+            tab,
             id,
             url,
             http_fallback,
-            ..
         } = request;
         let fetcher = self.loads.with(|loads| loads.fetcher.clone());
         let fetch = fetcher.fetch(Request::new(url.clone()).http_fallback(http_fallback));
@@ -162,6 +164,7 @@ impl Navigator {
             };
             self.browser.update(|b| b.finish(id, outcome));
             self.forget(id);
+            self.schedule_refresh(tab);
             if let Some(images) = images {
                 load_images(&image_fetcher, &images);
             }
@@ -169,6 +172,36 @@ impl Navigator {
 
         self.loads.update(|loads| {
             loads.tasks.insert(id, [loader, watcher]);
+        });
+    }
+
+    /// Follows the refresh tab `tab`'s page asks for, now or after its
+    /// delay, if the tab is still showing it then. A refresh to the page
+    /// itself without a delay is ignored, as it would reload forever.
+    fn schedule_refresh(self, tab: TabId) {
+        let Some((page, current)) = self
+            .browser
+            .with(|b| b.tab(tab).map(|t| (t.page().clone(), t.url().clone())))
+        else {
+            return;
+        };
+        let Some(refresh) = page.refresh.clone() else {
+            return;
+        };
+        if refresh.delay <= 0.0 {
+            if refresh.url != current {
+                self.update(|b| b.follow_refresh(tab, &page));
+            }
+            return;
+        }
+        let page = Rc::downgrade(&page);
+        // Delays longer than a day are as good as never.
+        let delay = Duration::from_secs_f64(refresh.delay.min(86_400.0));
+        fernui::spawn(async move {
+            fernui::sleep(delay).await;
+            if let Some(page) = page.upgrade() {
+                self.update(|b| b.follow_refresh(tab, &page));
+            }
         });
     }
 

@@ -10,7 +10,9 @@ use html5ever::{ParseOpts, QualName, parse_document};
 use crate::{Attribute, Document, Element, NodeData, NodeId, QuirksMode};
 
 pub(crate) fn parse_html(html: &str) -> Document {
-    parse_document(Sink::default(), ParseOpts::default()).one(html)
+    let mut opts = ParseOpts::default();
+    opts.tree_builder.scripting_enabled = false;
+    parse_document(Sink::default(), opts).one(html)
 }
 
 /// html5ever's tree builder calls the sink through `&self`, so the document

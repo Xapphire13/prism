@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Refresh and noscript</title>
+<noscript><meta http-equiv="refresh" content="3; url=&quot;kitchen-sink.html&quot;"><style>.js-only { display: none }</style></noscript>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; }
+  .js-only { background: #ffcdd2; padding: 8px; }
+  noscript p { background: #c8e6c9; padding: 8px; }
+</style>
+</head>
+<body>
+<h1>Refresh and noscript</h1>
+<p class="js-only">This red bar only shows with scripting on. It should be hidden.</p>
+<noscript><p>This green bar is <code>&lt;noscript&gt;</code> content, shown because Prism runs no scripts.</p></noscript>
+<p>After three seconds this page goes to the kitchen sink, replacing itself in the history: Back from there skips this page.</p>
+</body>
+</html>

@@ -274,6 +274,23 @@ impl Browser {
         }
     }
 
+    /// Follows `page`'s refresh in tab `id`, if the tab is still showing
+    /// that page and isn't loading another: loads the refresh's URL in
+    /// place of the page, replacing its history entry.
+    pub fn follow_refresh(&mut self, id: TabId, page: &Rc<Page>) {
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        let Some(refresh) = &page.refresh else {
+            return;
+        };
+        if !Rc::ptr_eq(&tab.page, page) || tab.loading.is_some() {
+            return;
+        }
+        let index = tab.history.index;
+        self.start(id, refresh.url.clone(), Target::Entry(index), false);
+    }
+
     /// Stops the selected tab's load, leaving the page it was showing.
     pub fn stop(&mut self) {
         if let Some(loading) = self.tab_mut(self.selected).and_then(|t| t.loading.take()) {
@@ -663,5 +680,40 @@ mod tests {
         browser.close_tab(browser.selected());
         assert_eq!(browser.tabs().len(), 1);
         assert_eq!(*browser.selected_tab().url(), welcome());
+    }
+
+    #[test]
+    fn refreshes_replace_the_page_they_came_from() {
+        let mut browser = Browser::new(url("start"));
+        arrive(&mut browser, "start", None);
+        browser.navigate(url("old"));
+        let requests = browser.take_requests();
+        let mut page = page("old");
+        page.refresh = Some(prism_dom::Refresh {
+            delay: 0.0,
+            url: url("new"),
+        });
+        browser.finish(
+            requests[0].id,
+            LoadOutcome::Page {
+                url: url("old"),
+                page: Box::new(page),
+            },
+        );
+        let tab = browser.selected();
+        let shown = browser.selected_tab().page().clone();
+
+        // A page that has gone doesn't refresh.
+        browser.follow_refresh(tab, &Rc::new(self::page("other")));
+        assert!(browser.take_requests().is_empty());
+
+        browser.follow_refresh(tab, &shown);
+        arrive(&mut browser, "new", None);
+        assert_eq!(current(&browser), "/new");
+        // It took the old page's place in the history.
+        browser.back();
+        arrive(&mut browser, "start", None);
+        assert_eq!(current(&browser), "/start");
+        assert!(!browser.selected_tab().can_go_back());
     }
 }

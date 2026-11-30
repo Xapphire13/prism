@@ -9,12 +9,14 @@
 
 mod decode;
 mod parse;
+mod refresh;
 
 pub use encoding_rs::Encoding;
 pub use html5ever::{LocalName, Namespace, QualName, local_name, ns};
 pub use url::Url;
 
 pub use self::decode::decode_html;
+pub use self::refresh::{Refresh, parse_refresh};
 
 /// Identifies a node within its [`Document`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -219,6 +221,10 @@ impl Document {
 
     /// Parses `html` as a full HTML document. Parsing never fails: like any
     /// browser, it recovers from malformed markup.
+    ///
+    /// It's parsed as with scripting disabled, since Prism doesn't run
+    /// scripts: `<noscript>` content is markup, as it is for a browser
+    /// with JavaScript off.
     pub fn parse_html(html: &str) -> Self {
         parse::parse_html(html)
     }

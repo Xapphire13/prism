@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use prism_css::{Styles, compute_styles};
-use prism_dom::{Document, Encoding, NodeId, Url, decode_html};
+use prism_dom::{Document, Encoding, NodeId, Refresh, Url, decode_html, parse_refresh};
 use prism_image::Image;
 use prism_net::{ContentType, Response};
 
@@ -24,6 +24,9 @@ pub struct Page {
     /// Whether loading failed, or what loaded can't be shown, so the
     /// document explains why.
     pub failed: bool,
+    /// Where the page asks to go next, and when: from a `Refresh` header,
+    /// or else its `<meta http-equiv="refresh">`.
+    pub refresh: Option<Refresh>,
 }
 
 impl std::fmt::Debug for Page {
@@ -31,6 +34,7 @@ impl std::fmt::Debug for Page {
         f.debug_struct("Page")
             .field("title", &self.title)
             .field("failed", &self.failed)
+            .field("refresh", &self.refresh)
             .finish_non_exhaustive()
     }
 }
@@ -44,6 +48,7 @@ impl Page {
         Self {
             title: title(&document),
             images: Arc::new(PageImages::new(image_urls(&document, &styles))),
+            refresh: document.refresh(),
             document,
             styles,
             failed: false,
@@ -69,6 +74,19 @@ impl Page {
     /// other text shown as it is, and anything else explained. Responses
     /// without a `Content-Type` are sniffed.
     pub fn from_response(response: Response) -> Self {
+        let header = response.header("refresh").map(str::to_owned);
+        let mut page = Self::from_response_body(response);
+        // The header is seen before the document's own refresh, so wins.
+        if let Some(refresh) =
+            header.and_then(|value| parse_refresh(&value, page.document.base_url().as_ref()))
+            && !page.failed
+        {
+            page.refresh = Some(refresh);
+        }
+        page
+    }
+
+    fn from_response_body(response: Response) -> Self {
         let content_type = response
             .content_type
             .clone()
@@ -351,5 +369,26 @@ mod tests {
         let remote = Url::parse("https://example.com/").unwrap();
         let page = Page::load_failed(&remote, &"the server took too long to respond");
         assert!(body_text(&page).contains("https://example.com/"));
+    }
+
+    #[test]
+    fn pages_ask_to_refresh() {
+        let html =
+            b"<noscript><meta http-equiv=refresh content='0; url=&quot;/html&quot;'></noscript>";
+        let page = Page::from_response(response(Some("text/html"), html));
+        let refresh = page.refresh.unwrap();
+        assert_eq!(refresh.delay, 0.0);
+        assert_eq!(refresh.url.as_str(), "https://example.com/html");
+        // A `Refresh` header wins over the document's.
+        let mut with_header = response(Some("text/html"), html);
+        with_header
+            .headers
+            .push(("refresh".to_owned(), "5; url=/later".to_owned()));
+        let refresh = Page::from_response(with_header).refresh.unwrap();
+        assert_eq!(
+            (refresh.delay, refresh.url.as_str()),
+            (5.0, "https://example.com/later")
+        );
+        assert_eq!(Page::from_html("<p>x", None).refresh, None);
     }
 }

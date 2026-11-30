@@ -169,3 +169,67 @@ fn an_unusable_base_href_falls_back_to_the_document_url() {
     let document = document_at("<base href='http://[bad'>", Some("https://example.com/p"));
     assert_eq!(document.base_url(), document.url);
 }
+
+#[test]
+fn noscript_content_is_markup() {
+    let document = Document::parse_html(
+        "<head><noscript><meta http-equiv=refresh content=0><style>p{}</style></noscript></head>\
+         <body><noscript><p>No scripts</p></noscript>",
+    );
+    let names: Vec<String> = document
+        .descendants(NodeId::DOCUMENT)
+        .filter_map(|id| document.node(id).as_element())
+        .map(|e| e.name.local.to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "html", "head", "noscript", "meta", "style", "body", "noscript", "p"
+        ]
+    );
+}
+
+#[test]
+fn parses_refreshes() {
+    let base = Url::parse("https://example.com/dir/page").unwrap();
+    let refresh = |content| parse_refresh(content, Some(&base));
+    let at = |delay, url: &str| {
+        Some(Refresh {
+            delay,
+            url: Url::parse(url).unwrap(),
+        })
+    };
+    assert_eq!(
+        refresh(r#"0; url="https://html.example.com/html""#),
+        at(0.0, "https://html.example.com/html")
+    );
+    assert_eq!(refresh("5"), at(5.0, "https://example.com/dir/page"));
+    assert_eq!(
+        refresh(" 3.5 , other"),
+        at(3.0, "https://example.com/dir/other")
+    );
+    assert_eq!(
+        refresh("1;URL = 'x y'z"),
+        at(1.0, "https://example.com/dir/x%20y")
+    );
+    assert_eq!(refresh(".5;next"), at(0.0, "https://example.com/dir/next"));
+    assert_eq!(refresh("0 url=a"), at(0.0, "https://example.com/dir/a"));
+    for bad in ["", "soon", "5x; url=a", "-1"] {
+        assert_eq!(refresh(bad), None, "{bad:?}");
+    }
+    // Without a base, only an absolute URL will do.
+    assert_eq!(parse_refresh("0", None), None);
+    assert_eq!(
+        parse_refresh("0; https://a.example/", None),
+        at(0.0, "https://a.example/")
+    );
+
+    let mut document = Document::parse_html(
+        "<meta http-equiv=Content-Type content=text/html>\
+         <noscript><meta http-equiv=' Refresh ' content='0; url=/html'></noscript>\
+         <meta http-equiv=refresh content='9; url=/later'>",
+    );
+    assert_eq!(document.refresh(), None, "nowhere to resolve /html against");
+    document.url = Some(base.clone());
+    assert_eq!(document.refresh(), at(0.0, "https://example.com/html"));
+}
