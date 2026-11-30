@@ -4,9 +4,10 @@
 use std::borrow::Cow;
 
 use parley::{
-    Alignment, AlignmentOptions, FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight,
-    GenericFamily, InlineBox, InlineBoxKind, Layout, LayoutContext, LineHeight, OverflowWrap,
-    PositionedLayoutItem, TextStyle, TextWrapMode, TreeBuilder, WhiteSpaceCollapse,
+    Alignment, AlignmentOptions, FontContext, FontFamily, FontFamilyName, FontStyle, FontVariation,
+    FontVariations, FontWeight, GenericFamily, InlineBox, InlineBoxKind, Layout, LayoutContext,
+    LineHeight, OverflowWrap, PositionedLayoutItem, TextStyle, TextWrapMode, TreeBuilder,
+    WhiteSpaceCollapse,
 };
 use prism_css::{BorderSide, ComputedStyle, Edges, GenericFontFamily, TextAlign, WhiteSpace};
 use prism_dom::NodeId;
@@ -15,6 +16,7 @@ use crate::box_tree::{BlockBox, InlineItem};
 use crate::floats::Floats;
 use crate::fragment::{InlineFragment, InlineRect, Rect, TextBrush, TextDecorations, TextFragment};
 use parley::YieldData;
+use parley::setting::Tag;
 
 /// An inline element's box metrics, resolved to px.
 struct Span {
@@ -576,6 +578,12 @@ fn text_style(
         vertical_align: vertical_align(style.vertical_align),
         word_spacing: style.word_spacing,
         letter_spacing: style.letter_spacing,
+        // `font-optical-sizing: auto`: fonts with an optical size axis use
+        // the cut drawn for the size the text is set at.
+        font_variations: FontVariations::List(Cow::Owned(vec![FontVariation::new(
+            Tag::new(b"opsz"),
+            style.font_size,
+        )])),
         ..TextStyle::default()
     }
 }
@@ -740,4 +748,25 @@ pub(crate) fn inline_content_widths(
     }
     let widths = layout.calculate_content_widths();
     (widths.min, widths.max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_uses_the_optical_size_for_its_font_size() {
+        let style = ComputedStyle {
+            font_size: 14.0,
+            ..ComputedStyle::default()
+        };
+        let text = text_style(&style, None, TextDecorations::default());
+        assert_eq!(
+            text.font_variations,
+            FontVariations::List(Cow::Owned(vec![FontVariation::new(
+                Tag::new(b"opsz"),
+                14.0
+            )]))
+        );
+    }
 }
