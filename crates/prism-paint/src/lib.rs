@@ -361,7 +361,7 @@ impl DisplayList {
                         stroke: Some((rect.width / 6.0).max(1.0)),
                     }),
                     MarkerKind::Text { origin, layout } => {
-                        self.push_glyphs(layout, *origin, |_| (0.0, 0.0))
+                        self.push_glyphs(layout, *origin, |_| (0.0, 0.0), |_| (0.0, 0.0))
                     }
                 }
             }
@@ -387,7 +387,12 @@ impl DisplayList {
                 }
             }
         }
-        self.push_glyphs(&text.layout, text.origin, |span| text.offset_of(span));
+        self.push_glyphs(
+            &text.layout,
+            text.origin,
+            |span| text.offset_of(span),
+            |line| text.line_offset(line),
+        );
     }
 
     /// Pushes the glyphs of `layout`, placed at `(x, y)`, with their
@@ -398,8 +403,10 @@ impl DisplayList {
         layout: &Layout<TextBrush>,
         origin: (f32, f32),
         offset_of: impl Fn(Option<u32>) -> (f32, f32),
+        line_offset: impl Fn(usize) -> (f32, f32),
     ) {
-        for line in layout.lines() {
+        for (index, line) in layout.lines().enumerate() {
+            let (line_x, line_y) = line_offset(index);
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
                     continue;
@@ -409,7 +416,7 @@ impl DisplayList {
                     continue;
                 }
                 let (dx, dy) = offset_of(TextFragment::span_of(&brush));
-                let (x, y) = (origin.0 + dx, origin.1 + dy);
+                let (x, y) = (origin.0 + dx + line_x, origin.1 + dy + line_y);
                 let lines = DecorationLines::of(&glyph_run, (x, y));
                 for (decoration, rect) in [
                     (brush.decorations.underline, lines.underline),

@@ -262,8 +262,14 @@ impl BlockLayout<'_> {
         let mut empty = true;
         let mut out_of_flow = Vec::new();
 
+        // A multi-column box lays its content out a column wide, then
+        // splits it into columns.
+        let columns = (style.is_multicol() && !matches!(block.contents, Contents::Replaced(_)))
+            .then(|| Columns::new(style, content_width));
+        let flow_width = columns.map_or(content_width, |c| c.width);
         match &block.contents {
             Contents::Inline(items) => {
+                let content_width = flow_width;
                 content_height = 0.0;
                 let mut atomics = Vec::new();
                 self.layout_atomics(items, content_width, &mut atomics);
@@ -349,6 +355,7 @@ impl BlockLayout<'_> {
                 empty = false;
             }
             Contents::Blocks(blocks) => {
+                let content_width = flow_width;
                 let mut cursor = 0.0;
                 let mut pending = CollapsedMargin::default();
                 // Whether no child with content has been placed yet, so
@@ -506,6 +513,11 @@ impl BlockLayout<'_> {
             }
         }
 
+        if let Some(columns) = columns
+            && columns.count > 1
+        {
+            content_height = split_into_columns(&mut children, columns, content_y);
+        }
         // A formatting context's root is tall enough to hold its floats.
         if let Some(outer) = outer_floats {
             if let Some(bottom) = self.floats.bottom() {
@@ -1016,6 +1028,154 @@ impl<'s> Sizing<'s> {
     }
 }
 
+/// How a multi-column box divides its width: how many columns, how wide,
+/// and the gap between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Columns {
+    count: usize,
+    width: f32,
+    gap: f32,
+}
+
+impl Columns {
+    /// The columns of a box with `style` and a content box `available`
+    /// wide, as CSS Multi-column Layout § 3.4 works them out.
+    fn new(style: &ComputedStyle, available: f32) -> Self {
+        let gap = style
+            .column_gap
+            .resolve(available)
+            .unwrap_or(style.font_size)
+            .max(0.0);
+        let count = match (style.column_width.resolve(available), style.column_count) {
+            (Some(width), count) => {
+                let fit = ((available + gap) / (width.max(1.0) + gap))
+                    .floor()
+                    .max(1.0) as usize;
+                count.map_or(fit, |count| fit.min(count as usize))
+            }
+            (None, Some(count)) => count as usize,
+            (None, None) => 1,
+        }
+        .max(1);
+        let width = ((available - gap * (count - 1) as f32) / count as f32).max(0.0);
+        Self { count, width, gap }
+    }
+}
+
+/// Splits `children`, laid out in one column, into `columns`, with each
+/// column as short as it can be: breaks go between lines of inline
+/// content, or between block boxes. Returns the columns' height.
+fn split_into_columns(children: &mut [Fragment], columns: Columns, content_y: f32) -> f32 {
+    let inline = children.iter().any(|c| matches!(c, Fragment::Text(_)));
+    // The pieces that can't be split, top to bottom.
+    let mut pieces: Vec<(f32, f32)> = Vec::new();
+    for child in children.iter() {
+        match child {
+            Fragment::Text(text) => {
+                for line in text.layout.lines() {
+                    let metrics = line.metrics();
+                    pieces.push((
+                        text.origin.1 + metrics.block_min_coord,
+                        text.origin.1 + metrics.block_max_coord,
+                    ));
+                }
+            }
+            Fragment::Box(fragment) if !inline && !fragment.position.is_out_of_flow() => {
+                pieces.push((fragment.border_rect.y, fragment.border_rect.bottom()));
+            }
+            _ => {}
+        }
+    }
+    let Some(&(first, _)) = pieces.first() else {
+        return 0.0;
+    };
+    let last = pieces.iter().map(|p| p.1).fold(first, f32::max);
+    // Where each column starts, at a given height.
+    let starts = |height: f32| {
+        let mut starts = vec![first];
+        for &(top, bottom) in &pieces {
+            let start = *starts.last().expect("one at least");
+            if bottom - start > height + 0.01 && top > start {
+                starts.push(top);
+            }
+        }
+        starts
+    };
+    // The shortest height that fits in the columns there are.
+    let tallest = pieces.iter().map(|(t, b)| b - t).fold(0.0, f32::max);
+    let (mut low, mut high) = (tallest, (last - first).max(tallest));
+    if starts(low).len() <= columns.count {
+        high = low;
+    } else {
+        for _ in 0..30 {
+            let mid = (low + high) / 2.0;
+            if starts(mid).len() <= columns.count {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+    }
+    let starts = starts(high);
+    // How far something at `y` moves: into the column it falls in.
+    let shift = |y: f32| {
+        let column = starts
+            .iter()
+            .rposition(|&start| start <= y + 0.01)
+            .unwrap_or(0);
+        (
+            column as f32 * (columns.width + columns.gap),
+            first - starts[column],
+        )
+    };
+    for child in children.iter_mut() {
+        match child {
+            Fragment::Text(text) => {
+                let tops: Vec<f32> = text
+                    .layout
+                    .lines()
+                    .map(|line| text.origin.1 + line.metrics().block_min_coord)
+                    .collect();
+                let mut shifts: Vec<(usize, f32, f32)> = Vec::new();
+                for (index, &top) in tops.iter().enumerate() {
+                    let (dx, dy) = shift(top);
+                    if shifts.last().is_none_or(|&(_, x, y)| (x, y) != (dx, dy)) {
+                        shifts.push((index, dx, dy));
+                    }
+                }
+                text.line_shifts = shifts;
+                for inline in &mut text.inlines {
+                    for piece in &mut inline.rects {
+                        let (dx, dy) = shift(piece.rect.y + piece.rect.height / 2.0);
+                        piece.rect = piece.rect.translate(dx, dy);
+                    }
+                }
+            }
+            Fragment::Box(fragment) => {
+                let rect = fragment.border_rect;
+                // Inline boxes go with their line; blocks go by their top.
+                let y = if inline {
+                    rect.y + rect.height / 2.0
+                } else {
+                    rect.y
+                };
+                let (dx, dy) = shift(y);
+                fragment.translate(dx, dy);
+            }
+            Fragment::Marker(_) => {}
+        }
+    }
+    // The tallest column's content.
+    let height = pieces
+        .iter()
+        .map(|&(top, bottom)| {
+            let start = starts[starts.iter().rposition(|&s| s <= top + 0.01).unwrap_or(0)];
+            bottom - start
+        })
+        .fold(0.0, f32::max);
+    height + (first - content_y)
+}
+
 /// Whether a block box starts a new block formatting context (CSS 2.2
 /// § 9.4.1), so its children's margins don't collapse with its own:
 /// absolutely positioned boxes, inline-blocks, and boxes that clip their
@@ -1024,6 +1184,7 @@ fn establishes_formatting_context(style: &ComputedStyle) -> bool {
     style.position.is_out_of_flow()
         || style.clips_overflow()
         || style.display == prism_css::Display::InlineBlock
+        || style.is_multicol()
 }
 
 /// The widths of a box's borders.

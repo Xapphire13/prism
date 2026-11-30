@@ -89,6 +89,12 @@ pub struct ComputedStyle {
     /// For `::before` and `::after`: the text they generate, or `None` for
     /// none.
     pub content: Option<Arc<str>>,
+    /// `column-width`: `Auto` for none.
+    pub column_width: LengthPercentageAuto,
+    /// `column-count`: `None` for `auto`.
+    pub column_count: Option<u32>,
+    /// `column-gap`: `Auto` for `normal`, which is 1em.
+    pub column_gap: LengthPercentageAuto,
     /// Custom properties (`--name`), all inherited.
     pub custom_properties: Arc<CustomProperties>,
 }
@@ -142,6 +148,9 @@ static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(|| ComputedStyle {
     float: Float::None,
     clear: Clear::None,
     content: None,
+    column_width: LengthPercentageAuto::Auto,
+    column_count: None,
+    column_gap: LengthPercentageAuto::Auto,
     custom_properties: CustomProperties::empty(),
 });
 
@@ -165,6 +174,11 @@ impl ComputedStyle {
         }
         style.custom_properties = parent.custom_properties.clone();
         style
+    }
+
+    /// Whether the box lays its content out in columns.
+    pub fn is_multicol(&self) -> bool {
+        self.column_width != LengthPercentageAuto::Auto || self.column_count.is_some()
     }
 
     /// Whether the box clips its content to its padding box.

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Columns</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .text { column-count: 3; column-gap: 24px; line-height: 1.4; }
+  .list { column-width: 140px; margin: 0; padding: 0; text-align: center; }
+  .list li { display: inline-block; padding: 0 8px; line-height: 1.7; }
+  .blocks { columns: 4; column-gap: 12px; }
+  .blocks div { height: 40px; margin-bottom: 8px; background: #c8e6c9; }
+  .blocks div:nth-child(3n) { height: 70px; background: #a5d6a7; }
+</style>
+</head>
+<body>
+<h1>Columns</h1>
+<p class="intro">Content split into balanced columns: the columns come out as short as they can.</p>
+
+<section>
+  <h2>Text in three columns</h2>
+  <p class="text">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore
+  et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea
+  commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla
+  pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est
+  laborum.</p>
+</section>
+
+<section>
+  <h2>A list in as many 140px columns as fit</h2>
+  <ul class="list">
+    <li>Afrikaans</li> <li>Shqip</li> <li>Asturianu</li> <li>Azərbaycanca</li> <li>Bahasa Indonesia</li>
+    <li>Bahasa Melayu</li> <li>Bosanski</li> <li>Català</li> <li>Čeština</li> <li>Cymraeg</li> <li>Dansk</li>
+    <li>Eesti</li> <li>Esperanto</li> <li>Euskara</li> <li>Galego</li> <li>Hausa</li> <li>Hrvatski</li>
+    <li>Ladin</li> <li>Latina</li> <li>Latviešu</li> <li>Lietuvių</li> <li>Magyar</li> <li>Malagasy</li>
+    <li>Norsk</li> <li>Română</li> <li>Simple English</li> <li>Slovenčina</li> <li>Suomi</li> <li>Kiswahili</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Boxes in four columns</h2>
+  <p>Boxes stay whole: Prism doesn't split a box across columns yet, so these balance as well as whole boxes can.</p>
+  <div class="blocks">
+    <div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div>
+  </div>
+</section>
+</body>
+</html>

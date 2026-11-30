@@ -70,8 +70,11 @@ impl PageLayout {
 fn hit_text(text: &TextFragment, x: f32, y: f32, container: NodeId) -> Option<HitResult> {
     let (lx, ly) = (x - text.origin.0, y - text.origin.1);
     let span_node = |span: Option<usize>| span.map_or(container, |index| text.spans[index]);
-    for line in text.layout.lines() {
+    for (index, line) in text.layout.lines().enumerate() {
         let metrics = line.metrics();
+        // Lines moved into another column.
+        let (shift_x, shift_y) = text.line_offset(index);
+        let (lx, ly) = (lx - shift_x, ly - shift_y);
         for item in line.items() {
             let (left, right, node) = match item {
                 PositionedLayoutItem::GlyphRun(run) => {

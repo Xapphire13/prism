@@ -1244,3 +1244,48 @@ fn generated_text_adds_to_lines() {
     assert!(before > plain + 10.0, "{plain} {before}");
     assert!(both > before + 20.0, "{before} {both}");
 }
+
+// Columns.
+
+#[test]
+fn block_children_balance_across_columns() {
+    let laid = Laid::new(
+        &page(
+            "#cols { column-count: 3; column-gap: 10px } #cols div { height: 20px }",
+            "<div id=cols><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div></div><p id=after style='margin:0'>x</p>",
+        ),
+        320.0,
+    );
+    // Three columns 100px wide, two boxes in each.
+    let pos = |id| {
+        let r = laid.get(id).border_rect;
+        (r.x, r.y, r.width)
+    };
+    assert_eq!(pos("a"), (0.0, 0.0, 100.0));
+    assert_eq!(pos("b"), (0.0, 20.0, 100.0));
+    assert_eq!(pos("c"), (110.0, 0.0, 100.0));
+    assert_eq!(pos("f"), (220.0, 20.0, 100.0));
+    assert_eq!(laid.get("cols").border_rect.height, 40.0);
+    assert_eq!(laid.get("after").border_rect.y, 40.0);
+}
+
+#[test]
+fn lines_balance_across_columns_by_width() {
+    let laid = Laid::new(
+        &page(
+            "#cols { column-width: 100px; column-gap: 20px; font-size: 10px; line-height: 10px; text-align: center }
+             #cols span { display: inline-block; width: 90px }",
+            "<div id=cols><span id=s0>a</span> <span>b</span> <span>c</span> <span>d</span> <span>e</span> \
+             <span>f</span> <span>g</span> <span id=s7>h</span></div>",
+        ),
+        460.0,
+    );
+    // 460px fits four 100px columns with 20px gaps (100 + 20 + … = 460).
+    // Eight one-item lines balance to two per column.
+    assert_eq!(laid.get("cols").border_rect.height, 20.0);
+    let s0 = laid.get("s0").border_rect;
+    let s7 = laid.get("s7").border_rect;
+    assert!(s0.x < 100.0 && approx(s0.y, 0.0), "{s0:?}");
+    assert!(s7.x > 360.0 && approx(s7.y, 10.0), "{s7:?}");
+    assert!(!laid.text("cols").line_shifts.is_empty());
+}

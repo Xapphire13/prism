@@ -731,6 +731,13 @@ impl Context<'_> {
             (L::Float, SpecifiedValue::Float(float)) => style.float = *float,
             (L::Clear, SpecifiedValue::Clear(clear)) => style.clear = *clear,
             (L::Content, SpecifiedValue::Content(content)) => style.content = content.clone(),
+            (L::ColumnWidth, SpecifiedValue::Length(length)) => {
+                style.column_width = self.length_percentage_auto(style, *length);
+            }
+            (L::ColumnCount, SpecifiedValue::ColumnCount(count)) => style.column_count = *count,
+            (L::ColumnGap, SpecifiedValue::Length(length)) => {
+                style.column_gap = self.length_percentage_auto(style, *length);
+            }
             (L::MinWidth, SpecifiedValue::Length(length)) => {
                 style.min_width = self.length_percentage_auto(style, *length);
             }
@@ -827,5 +834,8 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, i
         L::Float => style.float = source.float,
         L::Clear => style.clear = source.clear,
         L::Content => style.content = source.content.clone(),
+        L::ColumnWidth => style.column_width = source.column_width,
+        L::ColumnCount => style.column_count = source.column_count,
+        L::ColumnGap => style.column_gap = source.column_gap,
     }
 }

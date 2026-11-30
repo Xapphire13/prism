@@ -74,6 +74,9 @@ pub(crate) enum LonghandId {
     Float,
     Clear,
     Content,
+    ColumnWidth,
+    ColumnCount,
+    ColumnGap,
 }
 
 fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
@@ -81,7 +84,7 @@ fn sides(f: fn(Side) -> LonghandId) -> [LonghandId; 4] {
 }
 
 impl LonghandId {
-    pub(crate) const COUNT: usize = 64;
+    pub(crate) const COUNT: usize = 67;
 
     /// Every longhand, in the order they're computed: font-size first since
     /// em lengths depend on it, then color for `currentcolor`, then border
@@ -153,6 +156,9 @@ impl LonghandId {
             Self::Float,
             Self::Clear,
             Self::Content,
+            Self::ColumnWidth,
+            Self::ColumnCount,
+            Self::ColumnGap,
         ]
     };
 
@@ -206,6 +212,9 @@ impl LonghandId {
             Self::Float => 61,
             Self::Clear => 62,
             Self::Content => 63,
+            Self::ColumnWidth => 64,
+            Self::ColumnCount => 65,
+            Self::ColumnGap => 66,
         }
     }
 
@@ -279,6 +288,8 @@ pub(crate) enum SpecifiedValue {
     Clear(Clear),
     /// `content`: the text generated, or `None` for `normal` and `none`.
     Content(Option<Arc<str>>),
+    /// `column-count`: `None` for `auto`.
+    ColumnCount(Option<u32>),
     /// A value with `var()` in it, parsed once its element's custom
     /// properties are known.
     Unparsed(Arc<UnparsedValue>),
@@ -324,6 +335,14 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<LonghandId>> {
         "float" => one(L::Float),
         "clear" => one(L::Clear),
         "content" => one(L::Content),
+        "column-width" | "-webkit-column-width" | "-moz-column-width" => one(L::ColumnWidth),
+        "column-count" | "-webkit-column-count" | "-moz-column-count" => one(L::ColumnCount),
+        "columns" | "-webkit-columns" | "-moz-columns" => {
+            Some(vec![L::ColumnWidth, L::ColumnCount])
+        }
+        "column-gap" | "-webkit-column-gap" | "-moz-column-gap" | "grid-column-gap" => {
+            one(L::ColumnGap)
+        }
         "width" => one(L::Width),
         "height" => one(L::Height),
         "font-size" => one(L::FontSize),
@@ -428,6 +447,41 @@ pub(crate) fn parse_property(name: &str, input: &mut Parser) -> Result<Longhands
         "list-style" => vec![(L::ListStyleType, parse_list_style(input)?)],
         "font" => parse_font(input)?,
         "text-decoration" => parse_text_decoration(input)?,
+        "columns" | "-webkit-columns" | "-moz-columns" => {
+            // `<column-width> || <column-count>`, either `auto`.
+            let (mut width, mut count) = (None, None);
+            let mut autos = 0;
+            while !input.is_exhausted() {
+                if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+                    autos += 1;
+                } else if count.is_none()
+                    && let Ok(n) = input.try_parse(|i| i.expect_integer())
+                {
+                    count = Some(n.max(1) as u32);
+                } else if width.is_none() {
+                    width = Some(length(
+                        input,
+                        LengthRules {
+                            percent: false,
+                            auto: false,
+                            negative: false,
+                        },
+                    )?);
+                } else {
+                    return Err(());
+                }
+            }
+            if autos + usize::from(width.is_some()) + usize::from(count.is_some()) == 0 {
+                return Err(());
+            }
+            vec![
+                (
+                    L::ColumnWidth,
+                    width.unwrap_or(SpecifiedValue::Length(SpecifiedLength::Auto)),
+                ),
+                (L::ColumnCount, SpecifiedValue::ColumnCount(count)),
+            ]
+        }
         "overflow" => {
             let x = parse_keyword(input, overflow_keyword)?;
             let y = input
@@ -565,6 +619,42 @@ fn parse_longhand(id: LonghandId, input: &mut Parser) -> Result<SpecifiedValue, 
         L::Float => SpecifiedValue::Float(parse_keyword(input, float_keyword)?),
         L::Clear => SpecifiedValue::Clear(parse_keyword(input, clear_keyword)?),
         L::Content => SpecifiedValue::Content(parse_content(input)?),
+        L::ColumnWidth => length(
+            input,
+            LengthRules {
+                percent: false,
+                auto: true,
+                negative: false,
+            },
+        )?,
+        L::ColumnCount => {
+            if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+                SpecifiedValue::ColumnCount(None)
+            } else {
+                let n = input.expect_integer().map_err(|_| ())?;
+                if n < 1 {
+                    return Err(());
+                }
+                SpecifiedValue::ColumnCount(Some(n as u32))
+            }
+        }
+        L::ColumnGap => {
+            if input
+                .try_parse(|i| i.expect_ident_matching("normal"))
+                .is_ok()
+            {
+                SpecifiedValue::Length(SpecifiedLength::Auto)
+            } else {
+                length(
+                    input,
+                    LengthRules {
+                        percent: true,
+                        auto: false,
+                        negative: false,
+                    },
+                )?
+            }
+        }
         L::MinWidth | L::MinHeight | L::MaxWidth | L::MaxHeight => {
             // `auto` for minimums and `none` for maximums both mean no
             // limit; content-based keywords count as no limit too.

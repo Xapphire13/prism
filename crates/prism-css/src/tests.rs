@@ -1557,3 +1557,27 @@ fn computes_before_and_after_styles() {
     // The element itself isn't styled by pseudo-element rules.
     assert_eq!(styles[id("t")].font_weight, FontWeight::NORMAL);
 }
+
+#[test]
+fn parses_columns() {
+    let style = style_with(
+        "#t { -webkit-column-width: 11.2rem; column-width: 11.2rem; column-gap: 2em }",
+        "<ul id=t style='font-size: 10px'></ul>",
+    );
+    assert_eq!(style.column_width, px(179.2));
+    assert_eq!(style.column_count, None);
+    assert_eq!(style.column_gap, px(20.0));
+    assert!(style.is_multicol());
+    let style = style_with(
+        "#t { columns: 3 auto; column-gap: normal }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(
+        (style.column_width, style.column_count),
+        (LengthPercentageAuto::Auto, Some(3))
+    );
+    assert_eq!(style.column_gap, LengthPercentageAuto::Auto);
+    let style = style_with("#t { columns: 100px; column-count: 0 }", "<p id=t>x</p>");
+    assert_eq!((style.column_width, style.column_count), (px(100.0), None));
+    assert!(!style_with("", "<p id=t>x</p>").is_multicol());
+}

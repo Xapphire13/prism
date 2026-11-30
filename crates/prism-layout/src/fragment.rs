@@ -351,6 +351,10 @@ pub struct TextFragment {
     /// How far each span's content is moved from where it's laid out, by
     /// `position: relative` on it or the spans around it.
     pub(crate) span_offsets: Vec<(f32, f32)>,
+    /// Lines moved from where the layout puts them, by being split into
+    /// columns: from each listed line index on, until the next, the lines
+    /// are moved by `(dx, dy)`.
+    pub(crate) line_shifts: Vec<(usize, f32, f32)>,
 }
 
 impl TextFragment {
@@ -360,6 +364,16 @@ impl TextFragment {
     pub fn offset_of(&self, span: Option<u32>) -> (f32, f32) {
         span.and_then(|span| self.span_offsets.get(span as usize).copied())
             .unwrap_or((0.0, 0.0))
+    }
+
+    /// How far line `index` is drawn from where the layout puts it, when
+    /// the text is split into columns.
+    pub fn line_offset(&self, index: usize) -> (f32, f32) {
+        self.line_shifts
+            .iter()
+            .rev()
+            .find(|(first, ..)| *first <= index)
+            .map_or((0.0, 0.0), |&(_, dx, dy)| (dx, dy))
     }
 
     /// The span index of a [`TextBrush`].
