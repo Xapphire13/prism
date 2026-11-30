@@ -17,7 +17,7 @@ use fernui::{
     Appearance, Constraints, CursorIcon, Event, EventCx, Insets, LayoutCx, Modifiers, Node,
     PaintCx, Point, Role, Size, Widget,
 };
-use prism_css::{Cursor, ElementState, Styles, compute_styles_with_state};
+use prism_css::{ColorScheme, Cursor, ElementState, Media, Styles, compute_styles_for};
 use prism_dom::{Document, NodeId, Url};
 use prism_layout::{Fragment, LayoutEngine, PageLayout};
 use prism_paint::{DisplayList, to_vello};
@@ -144,6 +144,7 @@ impl<F: Fn() -> Rc<Page> + 'static> View for PageCanvas<F> {
             interaction: self.interaction,
             pointer: PointerState::default(),
             scrolling: Rc::default(),
+            shown_on: Shown::default(),
         })
     }
 }
@@ -157,6 +158,8 @@ struct Rendered {
     /// The element state the styles are for. They may have been computed
     /// for another that gives the same styles.
     state: ElementState,
+    /// The media the styles are for, likewise.
+    media: Media,
     /// The page restyled for `state`, or `None` to use its own styles.
     restyled: Option<Styles>,
     layout: PageLayout,
@@ -168,11 +171,12 @@ impl Rendered {
         self.restyled.as_ref().unwrap_or(&self.page.styles)
     }
 
-    /// Whether the styles are also those for `state`, so changing to it
-    /// needs no restyle or layout.
-    fn holds_for(&self, state: ElementState) -> bool {
-        self.styles()
-            .hold_for_state(&self.page.document, self.state, state)
+    /// Whether the styles are also those for `state` and `media`, so
+    /// changing to them needs no restyle.
+    fn holds_for(&self, state: ElementState, media: &Media) -> bool {
+        let styles = self.styles();
+        styles.hold_for_state(&self.page.document, self.state, state)
+            && styles.hold_for_media(media)
     }
 }
 
@@ -212,6 +216,26 @@ struct PageCanvasWidget {
     interaction: Option<Interaction>,
     pointer: PointerState,
     scrolling: Rc<Scrolling>,
+    shown_on: Shown,
+}
+
+/// What the page was last painted for, which only painting learns: the
+/// window's appearance and scale. Layout styles the page for them, so a
+/// change takes effect from the frame after it's seen.
+#[derive(Clone, Copy)]
+struct Shown {
+    color_scheme: ColorScheme,
+    resolution: f32,
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        let media = Media::default();
+        Self {
+            color_scheme: media.color_scheme,
+            resolution: media.resolution,
+        }
+    }
 }
 
 /// How long the page must stay still under the pointer before what's
@@ -343,7 +367,10 @@ impl PageCanvasWidget {
             return;
         }
         self.pointer.elements = elements;
-        if self.live().is_some_and(|r| !r.holds_for(elements)) {
+        if self
+            .live()
+            .is_some_and(|r| !r.holds_for(elements, &r.media))
+        {
             request_redraw();
         }
     }
@@ -392,23 +419,35 @@ impl Widget for PageCanvasWidget {
             }
         }
         let state = self.pointer.elements;
-        let stale = self
-            .rendered
-            .as_ref()
-            .is_none_or(|r| !Rc::ptr_eq(&r.page, &page) || r.width != width || !r.holds_for(state));
+        let media = Media {
+            width,
+            height: if constraints.min.height > 0.0 {
+                constraints.min.height as f32
+            } else {
+                Media::default().height
+            },
+            color_scheme: self.shown_on.color_scheme,
+            resolution: self.shown_on.resolution,
+        };
+        let stale = self.rendered.as_ref().is_none_or(|r| {
+            !Rc::ptr_eq(&r.page, &page) || r.width != width || !r.holds_for(state, &media)
+        });
         if let Some(rendered) = &mut self.rendered
             && !stale
         {
             rendered.state = state;
+            rendered.media = media;
         }
         if stale {
             // Only a state change that changes how selectors match gets
             // here, such as hovering a link with an `a:hover` rule, but it
             // restyles and lays out the whole page, which big pages feel.
+            // The page's own styles are for the default media and no state.
             let unchanged =
                 page.styles
-                    .hold_for_state(&page.document, ElementState::default(), state);
-            let restyled = (!unchanged).then(|| compute_styles_with_state(&page.document, state));
+                    .hold_for_state(&page.document, ElementState::default(), state)
+                    && page.styles.hold_for_media(&media);
+            let restyled = (!unchanged).then(|| compute_styles_for(&page.document, &media, state));
             let styles = restyled.as_ref().unwrap_or(&page.styles);
             let layout = self
                 .engine
@@ -419,6 +458,7 @@ impl Widget for PageCanvasWidget {
                 list: DisplayList::build(&layout),
                 layout,
                 state,
+                media,
                 restyled,
                 page,
             });
@@ -430,6 +470,20 @@ impl Widget for PageCanvasWidget {
     }
 
     fn paint(&mut self, cx: &mut PaintCx, origin: Point) {
+        let shown_on = Shown {
+            color_scheme: match cx.appearance {
+                Appearance::Light => ColorScheme::Light,
+                Appearance::Dark => ColorScheme::Dark,
+            },
+            resolution: cx.transform.as_coeffs()[0] as f32,
+        };
+        if (shown_on.color_scheme, shown_on.resolution)
+            != (self.shown_on.color_scheme, self.shown_on.resolution)
+        {
+            // Lay out again for them, if they change the styles.
+            self.shown_on = shown_on;
+            request_redraw();
+        }
         let Some(rendered) = &self.rendered else {
             return;
         };
@@ -684,6 +738,12 @@ mod tests {
     /// Renders `test-pages/<name>.html` at its full height to
     /// `target/snapshots/pages/<name>.png`, and returns the RGBA pixels.
     fn render(name: &str) -> (Vec<u8>, u32, u32) {
+        render_in(name, Appearance::Light, name)
+    }
+
+    /// Like [`render`], in a window with `appearance`, saved as
+    /// `<out>.png`.
+    fn render_in(name: &str, appearance: Appearance, out: &str) -> (Vec<u8>, u32, u32) {
         let path = repo().join(format!("test-pages/{name}.html"));
         let html = std::fs::read_to_string(&path).unwrap();
         let url = prism_net::Url::from_file_path(&path).unwrap();
@@ -698,12 +758,15 @@ mod tests {
             )
             .height;
         let canvas = PageCanvas::new(move || page.clone());
-        let png = Snapshot::new(canvas, WIDTH, f64::from(height).ceil().max(100.0), 1.0)
-            .render_png()
-            .expect("render failed");
+        let mut snapshot = Snapshot::new(canvas, WIDTH, f64::from(height).ceil().max(100.0), 1.0)
+            .appearance(appearance);
+        // The page learns the appearance as it's painted, and restyles for
+        // it on the next frame.
+        snapshot.frame();
+        let png = snapshot.render_png().expect("render failed");
         let dir = repo().join("target/snapshots/pages");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{name}.png")), &png).unwrap();
+        std::fs::write(dir.join(format!("{out}.png")), &png).unwrap();
 
         let mut reader = png::Decoder::new(std::io::Cursor::new(png))
             .read_info()
@@ -755,6 +818,21 @@ mod tests {
     fn custom_properties_page_is_all_green() {
         // The last bar is transparent over a green box, so it counts too.
         assert_bars_green("custom-properties", 12);
+    }
+
+    #[test]
+    fn media_queries_page_is_all_green() {
+        assert_bars_green("media-queries", 13);
+    }
+
+    #[test]
+    fn media_queries_follow_the_appearance() {
+        const AMBER: [u8; 3] = [0xff, 0xf8, 0xe1];
+        const NAVY: [u8; 3] = [0x1a, 0x23, 0x7e];
+        let (light, ..) = render_in("media-queries", Appearance::Light, "media-queries");
+        let (dark, ..) = render_in("media-queries", Appearance::Dark, "media-queries-dark");
+        assert!(count(&light, AMBER) > 10_000 && count(&light, NAVY) == 0);
+        assert!(count(&dark, NAVY) > 10_000 && count(&dark, AMBER) == 0);
     }
 
     #[test]

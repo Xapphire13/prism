@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Media queries</title>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  .intro { color: #555; margin: 0 0 20px; }
+  section { background: white; border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .check { padding: 6px 10px; margin: 4px 0; background: #c62828; color: white; }
+
+  /* At the snapshot width, 800px: every bar turns green. */
+  @media (min-width: 600px) { #min-width { background: #2e7d32; } }
+  @media (max-width: 600px) { #max-width { background: #000; } }
+  #max-width { background: #2e7d32; }
+  @media screen and (min-width: 500px) and (max-width: 1000px) { #and { background: #2e7d32; } }
+  @media print { #print { background: #000; } }
+  #print { background: #2e7d32; }
+  @media print, (min-width: 10px) { #list { background: #2e7d32; } }
+  @media not print { #not { background: #2e7d32; } }
+  @media (500px <= width <= 1000px) { #range { background: #2e7d32; } }
+  @media (min-width: 30em) { #em { background: #2e7d32; } }
+  @media (frobs: 2) { #unknown { background: #000; } }
+  #unknown { background: #2e7d32; }
+  @media screen and { #malformed { background: #000; } }
+  #malformed { background: #2e7d32; }
+  #order { background: #2e7d32; }
+  @media all { #order { background: #000; } }
+  #order { background: #2e7d32; }
+  @supports (display: block) { #supports { background: #2e7d32; } }
+  @supports (frob: nope) { #supports-not { background: #000; } }
+  #supports-not { background: #2e7d32; }
+
+  /* Follows the window's appearance. */
+  .scheme { padding: 16px; margin: 4px 0; border: 1px solid #ddd; }
+  @media (prefers-color-scheme: light) { .scheme { background: #fff8e1; color: #5d4037; } }
+  @media (prefers-color-scheme: dark) { .scheme { background: #1a237e; color: #e8eaf6; } }
+  .scheme .light, .scheme .dark { display: none; }
+  @media (prefers-color-scheme: light) { .scheme .light { display: block; } }
+  @media (prefers-color-scheme: dark) { .scheme .dark { display: block; } }
+
+  /* Resize the window to see this change. */
+  .width { padding: 16px; margin: 4px 0; background: #e3f2fd; }
+  .width span { display: none; }
+  @media (max-width: 480px) { .width { background: #fce4ec; } .width .narrow { display: inline; } }
+  @media (min-width: 481px) and (max-width: 900px) { .width .medium { display: inline; } }
+  @media (min-width: 901px) { .width { background: #e8f5e9; } .width .wide { display: inline; } }
+</style>
+</head>
+<body>
+<h1>Media queries</h1>
+<p class="intro">At a window width of 800px, every bar should be green. Below, a box follows the light or dark
+appearance, and another names the width range the window is in.</p>
+
+<section>
+  <h2>Width and media types</h2>
+  <div class="check" id="min-width">(min-width: 600px) matches</div>
+  <div class="check" id="max-width">(max-width: 600px) doesn't</div>
+  <div class="check" id="and">screen and (min-width: 500px) and (max-width: 1000px)</div>
+  <div class="check" id="print">print doesn't match a screen</div>
+  <div class="check" id="list">print, (min-width: 10px): one query is enough</div>
+  <div class="check" id="not">not print</div>
+  <div class="check" id="range">range syntax: (500px &lt;= width &lt;= 1000px)</div>
+  <div class="check" id="em">(min-width: 30em), 480px</div>
+</section>
+
+<section>
+  <h2>Robustness</h2>
+  <div class="check" id="unknown">an unknown feature never matches</div>
+  <div class="check" id="malformed">a malformed query never matches</div>
+  <div class="check" id="order">@media rules keep their place in source order</div>
+  <div class="check" id="supports">@supports (display: block) applies</div>
+  <div class="check" id="supports-not">@supports (frob: nope) doesn't</div>
+</section>
+
+<section>
+  <h2>Appearance and size</h2>
+  <div class="scheme" id="scheme">
+    <div class="light">Light appearance: a pale amber box with brown text.</div>
+    <div class="dark">Dark appearance: a deep blue box with pale text.</div>
+  </div>
+  <div class="width">
+    <span class="narrow">Narrow (480px or less): pink.</span>
+    <span class="medium">Medium (481–900px): light blue.</span>
+    <span class="wide">Wide (over 900px): light green.</span>
+  </div>
+</section>
+</body>
+</html>

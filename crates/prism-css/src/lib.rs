@@ -4,11 +4,13 @@
 //! [`ComputedStyle`], from a built-in user-agent style sheet, the document's
 //! `<style>` elements and its `style` attributes.
 //! [`compute_styles_with_state`] also takes what the user is doing to the
-//! page, such as which element is hovered, for `:hover` and `:active`.
+//! page, such as which element is hovered, for `:hover` and `:active`, and
+//! [`compute_styles_for`] the [`Media`] it's shown on, for `@media`.
 
 mod cascade;
 mod color;
 mod custom;
+mod media;
 mod properties;
 mod rule_index;
 mod selector;
@@ -16,9 +18,12 @@ mod style;
 mod stylesheet;
 mod values;
 
-pub use cascade::{Styles, compute_styles, compute_styles_with_state, user_agent_stylesheet};
+pub use cascade::{
+    Styles, compute_styles, compute_styles_for, compute_styles_with_state, user_agent_stylesheet,
+};
 pub use color::Color;
 pub use custom::CustomProperties;
+pub use media::{ColorScheme, Media};
 pub use selector::ElementState;
 pub use style::ComputedStyle;
 pub use stylesheet::Stylesheet;

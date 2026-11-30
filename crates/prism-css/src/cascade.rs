@@ -10,6 +10,7 @@ use selectors::parser::AncestorHashes;
 use crate::custom::{
     CustomDeclaration, CustomProperties, UnparsedValue, compute_custom_properties, substitute,
 };
+use crate::media::{Media, MediaQueryList};
 use crate::properties::{CssWideKeyword, LonghandId, SpecifiedValue, parse_property};
 use crate::rule_index::RuleIndex;
 use crate::selector::{ElementState, Matcher, StateTested, ancestor_hashes};
@@ -38,6 +39,8 @@ pub struct Styles {
     nodes: HashMap<NodeId, usize>,
     /// The elements selectors checked `:hover` and `:active` against.
     tested: StateTested,
+    /// The media queries of the rules, each with whether it matched.
+    media_queries: Vec<(Arc<MediaQueryList>, bool)>,
 }
 
 impl Styles {
@@ -80,6 +83,17 @@ impl Styles {
         };
         unchanged(&self.tested.hover, from.hovered, to.hovered)
             && unchanged(&self.tested.active, from.active, to.active)
+    }
+}
+
+impl Styles {
+    /// Whether these styles are also the styles for `media`: every media
+    /// query matches it as it matched the media they were computed for, so
+    /// a resize or appearance change between them needs no restyle.
+    pub fn hold_for_media(&self, media: &Media) -> bool {
+        self.media_queries
+            .iter()
+            .all(|(queries, matched)| queries.matches(media) == *matched)
     }
 }
 
@@ -145,20 +159,44 @@ pub fn compute_styles(document: &Document) -> Styles {
 
 /// Like [`compute_styles`], with `state` saying which elements match
 /// `:hover` and `:active`.
+pub fn compute_styles_with_state(document: &Document, state: ElementState) -> Styles {
+    compute_styles_for(document, &Media::default(), state)
+}
+
+/// Computes styles for a page shown on `media`, with `state` saying which
+/// elements match `:hover` and `:active`.
 ///
 /// Everything is recomputed, so a page restyled on every hover change
-/// costs a full cascade each time; [`Styles::hold_for_state`] says when
-/// that can be skipped.
-pub fn compute_styles_with_state(document: &Document, state: ElementState) -> Styles {
+/// costs a full cascade each time; [`Styles::hold_for_state`] and
+/// [`Styles::hold_for_media`] say when that can be skipped.
+pub fn compute_styles_for(document: &Document, media: &Media, state: ElementState) -> Styles {
     let author: Vec<Stylesheet> = document
         .descendants(NodeId::DOCUMENT)
         .filter(|&id| is_css_style_element(document, id))
         .map(|id| Stylesheet::parse(&document.text_content(id)))
         .collect();
-    // Every rule, in cascade order, with its origin.
+    // Each distinct list of media queries, with whether it matches.
+    let mut media_queries: Vec<(Arc<MediaQueryList>, bool)> = Vec::new();
+    let mut applies = |rule: &StyleRule| {
+        rule.media.iter().all(|queries| {
+            match media_queries
+                .iter()
+                .find(|(seen, _)| Arc::ptr_eq(seen, queries))
+            {
+                Some(&(_, matched)) => matched,
+                None => {
+                    let matched = queries.matches(media);
+                    media_queries.push((queries.clone(), matched));
+                    matched
+                }
+            }
+        })
+    };
+    // Every rule that applies, in cascade order, with its origin.
     let rules: Vec<(Origin, &StyleRule)> = std::iter::once((Origin::UserAgent, &*USER_AGENT))
         .chain(author.iter().map(|sheet| (Origin::Author, sheet)))
         .flat_map(|(origin, sheet)| sheet.rules.iter().map(move |rule| (origin, rule)))
+        .filter(|(_, rule)| applies(rule))
         .collect();
     let index = RuleIndex::new(rules.iter().map(|&(_, rule)| rule));
     let mut candidates = Vec::new();
@@ -222,6 +260,7 @@ pub fn compute_styles_with_state(document: &Document, state: ElementState) -> St
         }
     }
     styles.tested = matcher.into_state_tested();
+    styles.media_queries = media_queries;
     styles
 }
 

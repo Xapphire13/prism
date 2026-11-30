@@ -18,6 +18,7 @@ cargo run -p prism -- test-pages/kitchen-sink.html
 | `ua-defaults.html` | The built-in stylesheet: headings, paragraphs, lists, inline formatting, `pre`, hidden elements. |
 | `robustness.html` | Malformed CSS that must not break neighbouring rules. Every bar should be green. |
 | `custom-properties.html` | Custom properties and `var()`: fallbacks, inheritance, `!important`, cycles, shorthands, invalid substitutions. Every bar should be green. |
+| `media-queries.html` | `@media` types, widths, ranges, `and`/`or`/`not`, malformed queries, `@supports`, and `prefers-color-scheme`. At 800px wide every bar should be green; resize and switch appearance to see the last two boxes change. |
 | `links.html` | Pointer interaction: `:hover`/`:active` on elements and ancestors, relative, absolute, fragment, nested and script links, and text decorations. Judge by hovering and clicking. |
 | `kitchen-sink.html` | A realistic article combining all of the above. |
 

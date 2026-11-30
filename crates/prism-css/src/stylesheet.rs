@@ -3,20 +3,23 @@
 use std::sync::Arc;
 
 use cssparser::{
-    AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
-    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser,
+    AtRuleParser, BasicParseErrorKind, CowRcStr, DeclarationParser, ParseError, Parser,
+    ParserState, QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser,
 };
 use selectors::parser::{ParseRelative, SelectorParseErrorKind};
 
 use crate::custom::{CustomDeclaration, UnparsedValue, contains_var, parse_custom_value};
+use crate::media::{MediaQueryList, parse_supports};
 use crate::properties::{Declaration, SpecifiedValue, longhands_of, parse_property};
 use crate::selector::{SelectorParser, Selectors};
 
 /// A parsed style sheet: its style rules, in source order.
 ///
 /// Parsing never fails. As in any browser, an invalid rule or declaration is
-/// dropped without affecting the ones around it, and at-rules (including
-/// `@media`, for now) are skipped.
+/// dropped without affecting the ones around it. Rules in `@media` blocks
+/// are kept with their media queries, rules in `@supports` blocks are kept
+/// if Prism supports what they test, and other at-rules (`@import`,
+/// `@font-face`, `@keyframes`…) are skipped.
 #[derive(Debug, Default)]
 pub struct Stylesheet {
     pub(crate) rules: Vec<StyleRule>,
@@ -27,6 +30,9 @@ pub struct Stylesheet {
 pub(crate) struct StyleRule {
     pub selectors: Selectors,
     pub declarations: DeclarationBlock,
+    /// The media queries of the `@media` rules it's in, all of which must
+    /// match for it to apply.
+    pub media: Arc<[Arc<MediaQueryList>]>,
 }
 
 /// The declarations of a rule or `style` attribute, in source order.
@@ -48,10 +54,10 @@ impl Stylesheet {
     /// Parses the text of a style sheet.
     pub fn parse(css: &str) -> Self {
         let mut input = Parser::new(css);
-        let rules = StyleSheetParser::new(&mut input, &mut TopLevelParser)
-            .filter_map(Result::ok)
-            .flatten()
-            .collect();
+        let rules = RuleListParser {
+            media: Arc::new([]),
+        }
+        .parse(&mut input);
         Self { rules }
     }
 
@@ -82,13 +88,27 @@ fn parse_declaration_block(input: &mut Parser) -> DeclarationBlock {
     block
 }
 
-/// Parses the top level of a sheet. Style rules come out as `Some`; at-rules
-/// are rejected, which skips them.
-struct TopLevelParser;
+/// Parses a list of rules: a sheet's top level, or the inside of a
+/// conditional group rule. Style rules come out with the media they're
+/// conditional on; `@media` and `@supports` blocks come out as the rules in
+/// them; other at-rules are skipped.
+struct RuleListParser {
+    /// The media queries of the `@media` rules around these rules.
+    media: Arc<[Arc<MediaQueryList>]>,
+}
 
-impl<'i> QualifiedRuleParser<'i> for TopLevelParser {
+impl RuleListParser {
+    fn parse(&mut self, input: &mut Parser) -> Vec<StyleRule> {
+        StyleSheetParser::new(input, self)
+            .filter_map(Result::ok)
+            .flatten()
+            .collect()
+    }
+}
+
+impl<'i> QualifiedRuleParser<'i> for RuleListParser {
     type Prelude = Selectors;
-    type QualifiedRule = Option<StyleRule>;
+    type QualifiedRule = Vec<StyleRule>;
     type Error = SelectorParseErrorKind;
 
     fn parse_prelude<'t>(
@@ -103,18 +123,69 @@ impl<'i> QualifiedRuleParser<'i> for TopLevelParser {
         selectors: Selectors,
         _start: &ParserState,
         input: &mut Parser<'i>,
-    ) -> Result<Option<StyleRule>, ParseError<Self::Error>> {
-        Ok(Some(StyleRule {
+    ) -> Result<Vec<StyleRule>, ParseError<Self::Error>> {
+        Ok(vec![StyleRule {
             selectors,
             declarations: parse_declaration_block(input),
-        }))
+            media: self.media.clone(),
+        }])
     }
 }
 
-impl<'i> AtRuleParser<'i> for TopLevelParser {
-    type Prelude = ();
-    type AtRule = Option<StyleRule>;
+/// The at-rules that hold rules.
+enum GroupRule {
+    Media(MediaQueryList),
+    /// An `@supports` rule, and whether its condition holds.
+    Supports(bool),
+}
+
+impl<'i> AtRuleParser<'i> for RuleListParser {
+    type Prelude = GroupRule;
+    type AtRule = Vec<StyleRule>;
     type Error = SelectorParseErrorKind;
+
+    fn parse_prelude<'t>(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+    ) -> Result<GroupRule, ParseError<Self::Error>> {
+        if name.eq_ignore_ascii_case("media") {
+            Ok(GroupRule::Media(MediaQueryList::parse(input)))
+        } else if name.eq_ignore_ascii_case("supports") {
+            // A condition that doesn't parse is false.
+            let supported = parse_supports(input).unwrap_or(false);
+            while input.next().is_ok() {}
+            Ok(GroupRule::Supports(supported))
+        } else {
+            Err(ParseError::from_basic_kind(
+                BasicParseErrorKind::AtRuleInvalid,
+            ))
+        }
+    }
+
+    fn parse_block<'t>(
+        &mut self,
+        prelude: GroupRule,
+        _start: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<Vec<StyleRule>, ParseError<Self::Error>> {
+        Ok(match prelude {
+            GroupRule::Media(queries) => {
+                let media = self
+                    .media
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::once(Arc::new(queries)))
+                    .collect();
+                RuleListParser { media }.parse(input)
+            }
+            GroupRule::Supports(true) => RuleListParser {
+                media: self.media.clone(),
+            }
+            .parse(input),
+            GroupRule::Supports(false) => Vec::new(),
+        })
+    }
 }
 
 /// Parses the declarations in a block, skipping nested rules.

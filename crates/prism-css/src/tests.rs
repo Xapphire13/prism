@@ -46,12 +46,13 @@ fn approx(a: f32, b: f32) -> bool {
 // Parsing.
 
 #[test]
-fn parses_rules_and_skips_at_rules() {
+fn parses_rules_and_skips_unknown_at_rules() {
     let sheet = Stylesheet::parse(
         "p { color: red } @media print { p { color: blue } } @import 'x.css'; \
-         @frob { } div, span { margin: 0 }",
+         @frob { } div, span { margin: 0 } @supports (frob: 1) { p { color: red } }",
     );
-    assert_eq!(sheet.len(), 2);
+    // The `@media` rule is kept, to match against the media.
+    assert_eq!(sheet.len(), 3);
 }
 
 #[test]
@@ -989,4 +990,149 @@ fn vendor_system_font_names_are_system_ui() {
             FontFamily::Generic(GenericFontFamily::SansSerif),
         ]
     );
+}
+
+// Media queries.
+
+/// The style of `#t` in a document with `css`, shown on `media`.
+fn style_on(media: &Media, css: &str) -> ComputedStyle {
+    let document = Document::parse_html(&format!(
+        "<!DOCTYPE html><style>{css}</style><body><p id=t>x</p>"
+    ));
+    let styles = compute_styles_for(&document, media, ElementState::default());
+    styles[document.element_by_id("t").unwrap()].clone()
+}
+
+fn media(width: f32) -> Media {
+    Media {
+        width,
+        ..Media::default()
+    }
+}
+
+/// Whether `@media <query>` matches `media`.
+fn query(media: &Media, query: &str) -> bool {
+    let css = format!("#t {{ margin-top: 0 }} @media {query} {{ #t {{ margin-top: 1px }} }}");
+    style_on(media, &css).margin.top == px(1.0)
+}
+
+#[test]
+fn media_types_and_widths() {
+    let wide = media(1024.0);
+    let narrow = media(400.0);
+    for (q, on_wide, on_narrow) in [
+        ("all", true, true),
+        ("screen", true, true),
+        ("print", false, false),
+        ("tv", false, false),
+        ("only screen", true, true),
+        ("not print", true, true),
+        ("not screen", false, false),
+        ("(max-width: 480px)", false, true),
+        ("(min-width: 720px)", true, false),
+        ("screen and (max-width: 480px)", false, true),
+        ("only screen and (max-width:480px)", false, true),
+        ("not screen and (max-width: 480px)", true, false),
+        ("(max-width: 30em)", false, true),
+        ("(width: 400px)", false, true),
+        ("print, (max-width: 500px)", false, true),
+        ("(width >= 600px)", true, false),
+        ("(width<600px)", false, true),
+        ("(300px < width <= 400px)", false, true),
+        ("(1000px > width)", false, true),
+        ("(min-width: 300px) and (max-width: 500px)", false, true),
+        ("(max-width: 300px) or (min-width: 1000px)", true, false),
+        ("not (max-width: 480px)", true, false),
+        ("((min-width: 300px) and (max-width: 500px))", false, true),
+        ("(orientation: landscape)", true, false),
+        ("(min-aspect-ratio: 4/3)", true, false),
+        ("(frobs: 2)", false, false),
+        ("(min-width: 1px) and (frobs)", false, false),
+        // Malformed queries are `not all`.
+        ("screen and", false, false),
+        (
+            "(min-width: 1px) and (max-width: 2000px) or (color)",
+            false,
+            false,
+        ),
+        ("garbage!, screen", true, true),
+    ] {
+        assert_eq!(query(&wide, q), on_wide, "{q} on 1024px");
+        assert_eq!(query(&narrow, q), on_narrow, "{q} on 400px");
+    }
+}
+
+#[test]
+fn media_color_scheme_and_resolution() {
+    let light = Media::default();
+    let dark = Media {
+        color_scheme: ColorScheme::Dark,
+        resolution: 2.0,
+        ..Media::default()
+    };
+    for (q, on_light, on_dark) in [
+        ("(prefers-color-scheme: dark)", false, true),
+        ("(prefers-color-scheme: light)", true, false),
+        ("only screen and (prefers-color-scheme: dark)", false, true),
+        ("(min-resolution: 2dppx)", false, true),
+        ("(min-resolution: 192dpi)", false, true),
+        ("(min-resolution: 120dpi)", false, true),
+        ("(-webkit-min-device-pixel-ratio: 1.25)", false, true),
+        ("(min--moz-device-pixel-ratio: 2)", false, true),
+        (
+            "(-webkit-min-device-pixel-ratio:1.25),(min-resolution:120dpi)",
+            false,
+            true,
+        ),
+        ("(color)", true, true),
+        ("(monochrome)", false, false),
+        ("(hover: hover)", true, true),
+        ("(prefers-reduced-motion)", false, false),
+        ("(prefers-reduced-motion: no-preference)", true, true),
+    ] {
+        assert_eq!(query(&light, q), on_light, "{q} on light 1x");
+        assert_eq!(query(&dark, q), on_dark, "{q} on dark 2x");
+    }
+}
+
+#[test]
+fn media_rules_keep_their_place_in_the_cascade() {
+    let css = "#t { color: red } @media screen { #t { color: green } } p { color: blue }";
+    assert_eq!(
+        style_on(&Media::default(), css).color,
+        color("green").unwrap()
+    );
+    // Nested `@media` rules need every query to match.
+    let nested = "#t { margin-top: 0 } @media (min-width: 500px) { @media (max-width: 600px) { #t { margin-top: 1px } } }";
+    assert_eq!(style_on(&media(550.0), nested).margin.top, px(1.0));
+    assert_eq!(style_on(&media(700.0), nested).margin.top, px(0.0));
+}
+
+#[test]
+fn media_dependence_is_tracked() {
+    let document = Document::parse_html(
+        "<style>@media (max-width: 480px) { p { color: red } } @media print { p { color: blue } }</style><p>x",
+    );
+    let styles = compute_styles_for(&document, &media(1024.0), ElementState::default());
+    assert!(styles.hold_for_media(&media(800.0)));
+    assert!(!styles.hold_for_media(&media(400.0)));
+    let plain = compute_styles(&Document::parse_html("<p>x"));
+    assert!(plain.hold_for_media(&media(10.0)));
+}
+
+#[test]
+fn supports_rules_apply_when_supported() {
+    let css = "@supports (color: red) { #t { margin-top: 1px } } \
+               @supports (frob: 1) { #t { margin-left: 1px } } \
+               @supports not (frob: 1) { #t { margin-right: 1px } } \
+               @supports (display: block) and ((color: x) or (width: 1px)) { #t { margin-bottom: 1px } } \
+               @supports selector(p) { #t { padding-top: 1px } } \
+               @supports (-webkit-marquee-style:slide) { #t { padding-left: 1px } }";
+    let style = style_on(&Media::default(), css);
+    assert_eq!(style.margin.top, px(1.0));
+    assert_eq!(style.margin.left, px(0.0));
+    assert_eq!(style.margin.right, px(1.0));
+    assert_eq!(style.margin.bottom, px(1.0));
+    assert_eq!(style.padding.top, LengthPercentage::Px(0.0));
+    assert_eq!(style.padding.left, LengthPercentage::Px(0.0));
 }
